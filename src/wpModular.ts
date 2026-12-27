@@ -56,6 +56,7 @@ const ALL_KNOWN_EFFECTS = new Set([
     'typewriter',
     'count-up',
     'flip-card',
+    'frosted-hand',
 ]);
 
 const loaders = new Map<string, EffectLoader>();
@@ -153,6 +154,10 @@ registerLoader('count-up', async () => {
 registerLoader('flip-card', async () => {
     const { flipCardEffect } = await import('./effects/dom/ui');
     registerPlugin(flipCardEffect);
+});
+registerLoader('frosted-hand', async () => {
+    const { frostedHandEffect } = await import('./effects/dom/frostedHand');
+    registerPlugin(frostedHandEffect);
 });
 
 function getConfig(): WPRuntimeConfig {
