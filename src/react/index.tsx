@@ -18,6 +18,7 @@ import type {
     FaceReactEmotionState,
     FaceReactGestureDetail,
     FaceReactZoneInput,
+    FaceReactZonesConfig,
     ImageFitMode,
     ImagePosition,
     LayerMode,
@@ -1146,10 +1147,12 @@ export interface FaceReactProps extends WebGLCommonProps {
     blinkSrc?: string;
     /** Optional open-mouth speaking frame for AI Voice / Audio lip-sync */
     talkSrc?: string;
-    /** Unlimited custom named expression states (e.g. { coverEyes: '/cover.png', thinking: '/think.png' }) */
+    /** Unlimited expression texture map (supports built-in keys neutral/hurt/angry/shy/happy/blink/talk + any custom names) */
     states?: Record<string, string>;
     /** Soft-body physics mode: 'pinch' | 'squish' | 'auto' (default: 'pinch') */
     deformMode?: FaceReactDeformMode;
+    /** Unified hit-zone config ({ leftCheek, rightCheek, lips, headTop, custom }) or custom zones array */
+    zones?: FaceReactZonesConfig | FaceReactCustomZone[];
     /** Custom interactive hit zones (e.g. nose boop, ear hover, belly squish) */
     customZones?: FaceReactCustomZone[];
     /** Automatically switch emotion while matching form inputs are focused */
@@ -1170,8 +1173,11 @@ export interface FaceReactProps extends WebGLCommonProps {
     headTop?: FaceReactZoneInput;
     pinchAnywhere?: boolean;
     elasticity?: number;
+    maxStretch?: number;
     pullLimit?: number;
     pinchRadius?: number;
+    defringe?: number;
+    transitionMs?: number;
     painThreshold?: number;
     angerDuration?: number;
     blushColor?: string;
@@ -1196,6 +1202,7 @@ export function FaceReact({
     talkSrc,
     states,
     deformMode = 'pinch',
+    zones,
     customZones,
     watchFocus,
     watchHover,
@@ -1211,8 +1218,11 @@ export function FaceReact({
     headTop,
     pinchAnywhere = true,
     elasticity = 24,
-    pullLimit = 0.085,
-    pinchRadius = 0.145,
+    maxStretch,
+    pullLimit,
+    pinchRadius = 0.072,
+    defringe = 0.75,
+    transitionMs = 120,
     painThreshold = 0.35,
     angerDuration = 2.6,
     blushColor = '#f56b84',
@@ -1246,6 +1256,7 @@ export function FaceReact({
             talkSrc,
             states,
             deformMode,
+            zones,
             customZones,
             watchFocus,
             watchHover,
@@ -1261,8 +1272,10 @@ export function FaceReact({
             headTop,
             pinchAnywhere,
             elasticity,
-            pullLimit,
+            maxStretch: maxStretch ?? pullLimit ?? 0.052,
             pinchRadius,
+            defringe,
+            transitionMs,
             painThreshold,
             angerDuration,
             blushColor,
@@ -1296,7 +1309,7 @@ export function FaceReact({
         };
     }, [ref]);
 
-    const primarySrc = src ?? baseSrc;
+    const primarySrc = src ?? baseSrc ?? states?.neutral;
     const fallbackEl =
         deviceOpts.nativeFallback !== false
             ? renderSsrFallbackImg(primarySrc, fit, position, deviceOpts.priority)

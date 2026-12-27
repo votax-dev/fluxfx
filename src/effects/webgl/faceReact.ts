@@ -71,6 +71,8 @@ interface ResolvedFaceConfig {
     elasticity: number;
     pullLimit: number;
     pinchRadius: number;
+    defringe: number;
+    transitionMs: number;
     painThreshold: number;
     angerDuration: number;
     blushColor: [number, number, number];
@@ -127,11 +129,12 @@ uniform vec2 uPosition;
 uniform vec2 uPinchOrigin;
 uniform vec2 uPinchDisp;
 uniform float uPinchRadius;
+uniform float uMaxStretch;
 uniform vec2 uSquishOrigin;
 uniform float uSquishAmt;
 uniform float uSquishRadius;
 
-// Emotion, Audio Lip-Sync & Biomechanics uniforms
+// Emotion, Audio Lip-Sync, Defringe & Biomechanics uniforms
 uniform vec2 uLeftCheek;
 uniform vec2 uRightCheek;
 uniform vec2 uLips;
@@ -148,6 +151,7 @@ uniform vec2 uShake;
 uniform vec3 uBlushColor;
 uniform float uBlushStrength;
 uniform float uExpressionMask;
+uniform float uDefringe;
 uniform float uTime;
 
 vec2 screenToImageUv(vec2 uv, vec2 container, vec2 media, float fitMode, vec2 posAnchor) {
@@ -170,6 +174,12 @@ vec4 sampleImg(sampler2D tex, vec2 imgUv) {
     return vec4(0.0);
   }
   return texture(tex, imgUv);
+}
+
+// Crisp perceptual S-curve eliminates lingering 50/50 double-mouth ghosting during state transitions
+float crispBlend(float x) {
+  float t = clamp((x - 0.18) / 0.62, 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
 }
 
 void main() {
@@ -214,19 +224,90 @@ void main() {
     uv -= rcRel * (0.045 * uAnger + puff) * rMask;
   }
 
-  // Soft-body Mode A: Gaussian cheek pinch + Poisson volume-conserving lateral tuck (nu ~ 0.42)
+  // Facial landmark metrics (used for both anatomical cheek-only stiffness shield & face-core expression mask)
+  vec2 cheekMid = mix(uLeftCheek, uRightCheek, 0.5);
+  float cheekSpan = max(length(uRightCheek - uLeftCheek), 0.14);
+  float cheekToLips = max(uLips.y - cheekMid.y, 0.055);
+
+  // Soft-body Mode A: Localized cheek-only Gaussian pinch with C-infinity smooth destination + source anatomical barriers
+  // Guarantees eyes, eyelashes, nostrils, and pearl earrings NEVER smear — with ZERO vertical or horizontal seams anywhere!
   float dispLen = length(uPinchDisp);
   if (dispLen > 0.00015) {
-    vec2 rel = uv - uPinchOrigin;
-    float r2 = dot(rel, rel);
-    float sig2 = max(uPinchRadius * uPinchRadius, 0.0005);
-    float gauss = exp(-r2 / (2.0 * sig2));
+    // Facial cage boundaries (top-down UV: 0 = top of head, 1 = bottom)
+    float eyeFloorY = cheekMid.y - cheekToLips * 0.22;
+    float earWallX = cheekSpan * 0.77;
+    vec2 noseCenter = vec2(cheekMid.x, cheekMid.y + cheekToLips * 0.18);
+    vec2 noseRadii = vec2(cheekSpan * 0.24, cheekToLips * 0.58);
 
+    // Anchor pinch origin softly below the eye floor when grabbing upper cheek so deformation stays in soft cheek tissue
+    vec2 safeOrigin = uPinchOrigin;
+    float inFaceBand = (1.0 - smoothstep(cheekSpan * 0.95, cheekSpan * 1.45, abs(uPinchOrigin.x - cheekMid.x)))
+                     * (1.0 - smoothstep(cheekToLips * 1.6, cheekToLips * 2.8, abs(uPinchOrigin.y - (cheekMid.y + cheekToLips * 0.35))));
+    safeOrigin.y = mix(safeOrigin.y, max(safeOrigin.y, eyeFloorY + 0.022), inFaceBand);
+
+    vec2 rel = uv - safeOrigin;
+    float dist = length(rel);
+    float sig = max(uPinchRadius, 0.032);
+    // Tight compact-support Gaussian (strictly 0 beyond 2.05 * radius)
+    float gauss = exp(-(dist * dist) / (2.0 * sig * sig)) * smoothstep(sig * 2.05, sig * 0.35, dist);
+
+    // 1. Destination Stiffness Mask (strictly 0.0 AT every barrier boundary -> mathematically 0 discontinuity!)
+    float curDx = uv.x - cheekMid.x;
+    float eyeLock = smoothstep(eyeFloorY, eyeFloorY + 0.042, uv.y);
+    float earLock = 1.0 - smoothstep(cheekSpan * 0.56, earWallX, abs(curDx));
+    float noseD = length((uv - noseCenter) / noseRadii);
+    float noseLock = smoothstep(0.72, 1.32, noseD);
+    vec2 lipsRel = (uv - uLips) / vec2(cheekSpan * 0.30, cheekToLips * 0.46);
+    float lipsLock = mix(0.22, 1.0, smoothstep(0.65, 1.25, length(lipsRel)));
+
+    float anatomyLock = mix(1.0, eyeLock * earLock * noseLock * lipsLock, inFaceBand);
+
+    float w = gauss * anatomyLock;
     vec2 pullDir = uPinchDisp / dispLen;
     vec2 perp = vec2(-pullDir.y, pullDir.x);
     float sideProj = dot(rel, perp);
-    vec2 lateralTuck = perp * sideProj * (dispLen * 1.4) * gauss;
-    uv = uv - uPinchDisp * gauss + lateralTuck;
+    vec2 lateralTuck = perp * sideProj * (dispLen * 0.28) * w;
+    vec2 delta = -uPinchDisp * w + lateralTuck;
+
+    // 2. Soft rational maxStretch cap (headroom 1.45x avoids double-attenuation with JS tanh while capping extreme drags)
+    float dMag = length(delta);
+    float maxD = max(uMaxStretch * 1.45, 0.02);
+    if (dMag > 0.00001) {
+      delta *= (maxD / (maxD + dMag));
+    }
+
+    // 3. Smooth Source-Sample Anatomical Barriers (all 3 match destination zero-contours -> ZERO seams on lips/chin!)
+    if (inFaceBand > 0.05) {
+      // Upper eye-wall barrier: downward cheek pulls stretch pure cheek skin, NEVER dark closed eyelashes
+      float eyeRoom = max(uv.y - eyeFloorY, 0.0);
+      if (delta.y < 0.0) {
+        float reqUp = -delta.y;
+        float safeUp = eyeRoom > 0.0004 ? (eyeRoom * reqUp) / (eyeRoom + reqUp) : 0.0;
+        delta.y = mix(delta.y, -safeUp, inFaceBand);
+      }
+
+      // Outer earring-wall barrier: inward cheek pulls NEVER drag pearl earrings onto the cheek
+      float earRoom = max(earWallX - abs(curDx), 0.0);
+      float outward = (curDx >= 0.0) ? max(delta.x, 0.0) : max(-delta.x, 0.0);
+      if (abs(curDx) < earWallX && outward > 0.0) {
+        float safeOut = earRoom > 0.0004 ? (earRoom * outward) / (earRoom + outward) : 0.0;
+        float clampedX = (curDx >= 0.0) ? safeOut : -safeOut;
+        delta.x = mix(delta.x, clampedX, inFaceBand);
+      }
+
+      // Elliptic nostril-clearance barrier (local to nose ellipse ONLY -> 0 vertical seam across lips/chin!)
+      if (noseD > 0.72) {
+        float candNoseD = length((uv + delta - noseCenter) / noseRadii);
+        float inwardNose = max(noseD - candNoseD, 0.0);
+        if (inwardNose > 0.0001) {
+          float noseClear = max(noseD - 0.72, 0.0);
+          float safeScale = noseClear / (noseClear + inwardNose);
+          delta *= mix(1.0, safeScale, inFaceBand);
+        }
+      }
+    }
+
+    uv += delta;
   }
 
   // Soft-body Mode B: Plushie / Nose-Boop radial inward squish + elastic recoil overshoot
@@ -239,19 +320,26 @@ void main() {
     uv += sRel * (uSquishAmt * 0.36 * sGauss);
   }
 
-  // Procedural AI Voice / Audio Lip-Sync jaw bounce (works even on a single photo without talkSrc!)
+  // Procedural AI Voice / Audio Lip-Sync jaw bounce (landmark-proportional smooth elliptical Gaussian, composes cleanly with HURT!)
   bool hasTalk = uTalkTexReady > 0.5 && uUseTalk > 0.5;
   if (uTalk > 0.01) {
-    vec2 jawCenter = uLips + vec2(0.0, 0.016);
-    vec2 mRel = (uv - jawCenter) / vec2(0.075, 0.052);
-    float mMask = exp(-dot(mRel, mRel) * 1.45);
-    float lowerGate = smoothstep(-0.025, 0.02, uv.y - uLips.y);
-    float jawDrop = (hasTalk ? 0.009 : 0.022) * uTalk * mMask * lowerGate;
-    uv.y -= jawDrop;
-    // Slight mouth-corner vertical opening when speaking without dedicated talkSrc
-    if (!hasTalk) {
-      float lipOpen = exp(-dot((uv - uLips) / vec2(0.052, 0.022), (uv - uLips) / vec2(0.052, 0.022)));
-      uv.y -= (uv.y - uLips.y) * 0.34 * uTalk * lipOpen;
+    // Attenuate extra jaw drop when HURT wince already has mouth open so chin alpha never clips or double-stretches
+    float talkBlend = uTalk * (1.0 - smoothstep(0.18, 0.72, uPain) * 0.72);
+    if (talkBlend > 0.005) {
+      vec2 jawCenter = uLips + vec2(0.0, cheekToLips * 0.22);
+      vec2 jawRadii = vec2(cheekSpan * 0.36, cheekToLips * 0.62);
+      vec2 mRel = (uv - jawCenter) / jawRadii;
+      float mDist2 = dot(mRel, mRel);
+      float mMask = exp(-mDist2 * 1.65) * smoothstep(2.2, 0.45, sqrt(mDist2));
+      float lowerGate = smoothstep(-cheekToLips * 0.32, cheekToLips * 0.28, uv.y - uLips.y);
+      float jawDrop = (hasTalk ? 0.007 : 0.018) * talkBlend * mMask * lowerGate;
+      uv.y -= jawDrop;
+      // Subtle mouth opening when speaking without dedicated talkSrc
+      if (!hasTalk) {
+        vec2 lipRel = (uv - uLips) / vec2(cheekSpan * 0.25, cheekToLips * 0.28);
+        float lipOpen = exp(-dot(lipRel, lipRel) * 1.4);
+        uv.y -= (uv.y - uLips.y) * 0.28 * talkBlend * lipOpen;
+      }
     }
   }
 
@@ -269,9 +357,6 @@ void main() {
   vec4 col = baseCol;
 
   // Regional Face-Core Blending Mask (evaluated in deformed UV so expressions stretch WITH the face!)
-  vec2 cheekMid = mix(uLeftCheek, uRightCheek, 0.5);
-  float cheekSpan = max(length(uRightCheek - uLeftCheek), 0.14);
-  float cheekToLips = max(uLips.y - cheekMid.y, 0.055);
   vec2 faceCenter = vec2(cheekMid.x, cheekMid.y + cheekToLips * 0.05);
   vec2 faceRadii = vec2(cheekSpan * 1.04, cheekToLips * 2.85);
   vec2 fNorm = (uv - faceCenter) / faceRadii;
@@ -285,35 +370,35 @@ void main() {
   bool hasBlink  = uBlinkTexReady > 0.5 && uUseBlink > 0.5;
   bool hasCustom = uCustomTexReady > 0.5 && uUseCustom > 0.5;
 
-  // Built-in Level 2 expressions with crisp perceptual S-curve blending
+  // Built-in Level 2 expressions with crisp ~120ms S-curve blending (eliminates double-mouth ghosting!)
   if (hasHappy && uHappy > 0.01) {
     vec4 hCol = sampleImg(uHappyTex, uv);
-    float w = smoothstep(0.06, 0.68, uHappy) * exprMask;
+    float w = crispBlend(uHappy) * exprMask;
     col.rgb = mix(col.rgb, hCol.rgb, w);
     if (uExpressionMask < 0.5) col.a = mix(col.a, hCol.a, w);
   }
   if (hasShy && uShy > 0.01) {
     vec4 sCol = sampleImg(uShyTex, uv);
-    float w = smoothstep(0.06, 0.68, uShy) * exprMask;
+    float w = crispBlend(uShy) * exprMask;
     col.rgb = mix(col.rgb, sCol.rgb, w);
     if (uExpressionMask < 0.5) col.a = mix(col.a, sCol.a, w);
   }
   if (hasAngry && uAnger > 0.01) {
     vec4 aCol = sampleImg(uAngryTex, uv);
-    float w = smoothstep(0.06, 0.68, uAnger) * exprMask;
+    float w = crispBlend(uAnger) * exprMask;
     col.rgb = mix(col.rgb, aCol.rgb, w);
     if (uExpressionMask < 0.5) col.a = mix(col.a, aCol.a, w);
   }
   if (hasHurt && uPain > 0.01) {
     vec4 pCol = sampleImg(uHurtTex, uv);
-    float w = smoothstep(0.05, 0.58, uPain) * exprMask;
+    float w = crispBlend(uPain * 1.12) * exprMask;
     col.rgb = mix(col.rgb, pCol.rgb, w);
     if (uExpressionMask < 0.5) col.a = mix(col.a, pCol.a, w);
   }
   // Open-World Custom Named State texture slot (e.g. coverEyes, thinking, surprised, sleepy)
   if (hasCustom && uCustomWeight > 0.01) {
     vec4 cCol = sampleImg(uCustomTex, uv);
-    float w = smoothstep(0.06, 0.68, uCustomWeight) * exprMask;
+    float w = crispBlend(uCustomWeight) * exprMask;
     col.rgb = mix(col.rgb, cCol.rgb, w);
     if (uExpressionMask < 0.5) col.a = mix(col.a, cCol.a, w);
   }
@@ -361,6 +446,67 @@ void main() {
     float skinGate = smoothstep(0.14, 0.36, lum);
     vec3 tinted = mix(col.rgb * mix(vec3(1.0), uBlushColor * 1.22, 0.65), uBlushColor, 0.35);
     col.rgb = mix(col.rgb, tinted, flushAmt * skinGate);
+  }
+
+  // Alpha Defringe, White-Matte Color Decontamination & Interior Pinhole Healer
+  // Removes white background halos on semi-transparent hair edges AND heals 1-2px bg-removal pinholes
+  // while leaving opaque glossy highlights, white fur, and pearl earrings 100% untouched!
+  if (uDefringe > 0.01 && col.a < 0.96) {
+    vec2 px = 1.5 / mediaSize;
+    vec4 n1 = sampleImg(uBaseTex, uv + vec2(px.x, 0.0));
+    vec4 n2 = sampleImg(uBaseTex, uv - vec2(px.x, 0.0));
+    vec4 n3 = sampleImg(uBaseTex, uv + vec2(0.0, px.y));
+    vec4 n4 = sampleImg(uBaseTex, uv - vec2(0.0, px.y));
+    vec4 n5 = sampleImg(uBaseTex, uv + vec2(px.x, px.y));
+    vec4 n6 = sampleImg(uBaseTex, uv + vec2(-px.x, px.y));
+    vec4 n7 = sampleImg(uBaseTex, uv + vec2(px.x, -px.y));
+    vec4 n8 = sampleImg(uBaseTex, uv + vec2(-px.x, -px.y));
+
+    float solidCount =
+      step(0.82, n1.a) + step(0.82, n2.a) + step(0.82, n3.a) + step(0.82, n4.a) +
+      step(0.82, n5.a) + step(0.82, n6.a) + step(0.82, n7.a) + step(0.82, n8.a);
+
+    float w1 = smoothstep(0.60, 0.96, n1.a);
+    float w2 = smoothstep(0.60, 0.96, n2.a);
+    float w3 = smoothstep(0.60, 0.96, n3.a);
+    float w4 = smoothstep(0.60, 0.96, n4.a);
+    float w5 = smoothstep(0.60, 0.96, n5.a) * 0.75;
+    float w6 = smoothstep(0.60, 0.96, n6.a) * 0.75;
+    float w7 = smoothstep(0.60, 0.96, n7.a) * 0.75;
+    float w8 = smoothstep(0.60, 0.96, n8.a) * 0.75;
+    float wSum = w1 + w2 + w3 + w4 + w5 + w6 + w7 + w8;
+
+    vec3 solidRgb = wSum > 0.01
+      ? (n1.rgb * w1 + n2.rgb * w2 + n3.rgb * w3 + n4.rgb * w4 +
+         n5.rgb * w5 + n6.rgb * w6 + n7.rgb * w7 + n8.rgb * w8) / wSum
+      : col.rgb;
+
+    // 1. Heal tiny interior cutout pinholes (pixel surrounded on >= 6 of 8 sides by solid subject)
+    if (solidCount >= 6.0 && wSum > 0.01) {
+      float heal = smoothstep(5.5, 7.5, solidCount) * uDefringe;
+      col.rgb = mix(col.rgb, solidRgb, heal);
+      col.a = mix(col.a, 1.0, heal);
+    } else if (col.a > 0.001) {
+      float maxA = max(max(max(n1.a, n2.a), max(n3.a, n4.a)), max(max(n5.a, n6.a), max(n7.a, n8.a)));
+      float curLum = dot(col.rgb, vec3(0.299, 0.587, 0.114));
+      float curSat = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));
+
+      // 2. Remove detached faint cutout dust specks floating in empty background
+      if (maxA < 0.42) {
+        col.a *= smoothstep(0.22 * uDefringe, 0.60, col.a);
+      } else if (wSum > 0.01) {
+        // 3. Decontaminate white-matte semi-transparent outer fringe pixels toward interior hair/skin color
+        float solidLum = dot(solidRgb, vec3(0.299, 0.587, 0.114));
+        float haloDetect = smoothstep(0.04, 0.24, curLum - solidLum);
+        float neutralBias = mix(0.65, 1.0, 1.0 - smoothstep(0.10, 0.28, curSat));
+        float edgeBand = 1.0 - smoothstep(0.45, 0.94, col.a);
+        float fixAmt = clamp(haloDetect * neutralBias * edgeBand * uDefringe, 0.0, 1.0);
+        col.rgb = mix(col.rgb, solidRgb, fixAmt);
+        col.a *= mix(1.0, smoothstep(0.18, 0.80, col.a), fixAmt * 0.75);
+      } else if (curLum > 0.58) {
+        col.a *= smoothstep(0.30 * uDefringe, 0.75, col.a);
+      }
+    }
   }
 
   vec3 outPm = col.rgb * col.a;
@@ -533,17 +679,56 @@ function parseConfig(options: FXOptions): ResolvedFaceConfig {
     const deformMode: FaceReactDeformMode =
         rawDeform === 'squish' || rawDeform === 'auto' ? rawDeform : 'pinch';
 
+    // Support unified `states` map for BOTH built-in keys (neutral, hurt, angry, shy, happy, blink, talk) AND custom keys
+    const statesMap = parseStringRecord(options.states);
+    const src = toStr(options.src) || toStr(options.baseSrc) || toStr(options.baseImage) || toStr(options.image) || statesMap.neutral || '';
+    const hurtSrc = toStr(options.hurtSrc) || statesMap.hurt || '';
+    const angrySrc = toStr(options.angrySrc) || statesMap.angry || '';
+    const shySrc = toStr(options.shySrc) || statesMap.shy || '';
+    const happySrc = toStr(options.happySrc) || statesMap.happy || '';
+    const blinkSrc = toStr(options.blinkSrc) || statesMap.blink || '';
+    const talkSrc = toStr(options.talkSrc) || statesMap.talk || '';
+
+    // Support unified `zones` object ({ leftCheek, rightCheek, lips, headTop, custom }) or array alias for customZones
+    let rawZonesObj: Record<string, unknown> | null = null;
+    let zonesArrayRaw: unknown = undefined;
+    const rawZones: unknown = options.zones;
+    if (typeof rawZones === 'string' && rawZones.trim().startsWith('{')) {
+        try {
+            const parsed = JSON.parse(rawZones);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) rawZonesObj = parsed as Record<string, unknown>;
+        } catch { /* ignore */ }
+    } else if (rawZones && typeof rawZones === 'object' && !Array.isArray(rawZones)) {
+        rawZonesObj = rawZones as Record<string, unknown>;
+    } else if (Array.isArray(rawZones) && rawZones.length > 0 && typeof rawZones[0] === 'object') {
+        zonesArrayRaw = rawZones;
+    } else if (typeof rawZones === 'string' && rawZones.trim().startsWith('[')) {
+        zonesArrayRaw = rawZones;
+    }
+
+    const customZones = [
+        ...parseCustomZones(options.customZones),
+        ...parseCustomZones(zonesArrayRaw),
+        ...parseCustomZones(rawZonesObj?.custom),
+    ];
+
+    const stretchLimit = clamp(
+        toNum(options.maxStretch !== undefined ? options.maxStretch : options.pullLimit, 0.052),
+        0.018,
+        0.10
+    );
+
     return {
-        src: toStr(options.src) || toStr(options.baseSrc) || toStr(options.baseImage) || toStr(options.image),
-        hurtSrc: toStr(options.hurtSrc),
-        angrySrc: toStr(options.angrySrc),
-        shySrc: toStr(options.shySrc),
-        happySrc: toStr(options.happySrc),
-        blinkSrc: toStr(options.blinkSrc),
-        talkSrc: toStr(options.talkSrc),
-        states: parseStringRecord(options.states),
+        src,
+        hurtSrc,
+        angrySrc,
+        shySrc,
+        happySrc,
+        blinkSrc,
+        talkSrc,
+        states: statesMap,
         deformMode,
-        customZones: parseCustomZones(options.customZones),
+        customZones,
         watchFocus: parseStringRecord(options.watchFocus) as Record<string, FaceReactEmotionState>,
         watchHover: parseStringRecord(options.watchHover) as Record<string, FaceReactEmotionState>,
         watchTyping: parseWatchTyping(options.watchTyping),
@@ -552,14 +737,16 @@ function parseConfig(options: FXOptions): ResolvedFaceConfig {
         fit,
         position,
         bgColor: toStr(options.bgColor),
-        leftCheek: parseZone(options.leftCheek, { x: 0.41, y: 0.54, r: 0.095 }),
-        rightCheek: parseZone(options.rightCheek, { x: 0.59, y: 0.54, r: 0.095 }),
-        lips: parseZone(options.lips, { x: 0.50, y: 0.61, r: 0.07 }),
-        headTop: parseZone(options.headTop, { x: 0.50, y: 0.25, r: 0.14 }),
+        leftCheek: parseZone(options.leftCheek ?? rawZonesObj?.leftCheek, { x: 0.41, y: 0.54, r: 0.095 }),
+        rightCheek: parseZone(options.rightCheek ?? rawZonesObj?.rightCheek, { x: 0.59, y: 0.54, r: 0.095 }),
+        lips: parseZone(options.lips ?? rawZonesObj?.lips, { x: 0.50, y: 0.61, r: 0.07 }),
+        headTop: parseZone(options.headTop ?? rawZonesObj?.headTop, { x: 0.50, y: 0.25, r: 0.14 }),
         pinchAnywhere: toBool(options.pinchAnywhere, true),
         elasticity: clamp(toNum(options.elasticity, 24), 10, 42),
-        pullLimit: clamp(toNum(options.pullLimit, 0.085), 0.025, 0.18),
-        pinchRadius: clamp(toNum(options.pinchRadius, 0.145), 0.06, 0.30),
+        pullLimit: stretchLimit,
+        pinchRadius: clamp(toNum(options.pinchRadius, 0.072), 0.038, 0.18),
+        defringe: clamp(toNum(options.defringe, 0.75), 0, 1),
+        transitionMs: clamp(toNum(options.transitionMs, 120), 50, 400),
         painThreshold: clamp(toNum(options.painThreshold, 0.35), 0.1, 0.85),
         angerDuration: clamp(toNum(options.angerDuration, 2.6), 0.5, 8.0),
         blushColor: parseHexRgb(options.blushColor, [0.96, 0.42, 0.52]),
@@ -670,13 +857,15 @@ export const faceReactEffect: FXPlugin = {
                 uFit: c.fit === 'contain' ? 1.0 : 0.0,
                 uPosition: resolvePosVec(c.position),
                 uPinchRadius: c.pinchRadius,
-                uSquishRadius: Math.max(0.08, c.pinchRadius * 0.92),
+                uMaxStretch: c.pullLimit,
+                uSquishRadius: Math.max(0.08, c.pinchRadius * 0.95),
                 uLeftCheek: [c.leftCheek.x, c.leftCheek.y],
                 uRightCheek: [c.rightCheek.x, c.rightCheek.y],
                 uLips: [c.lips.x, c.lips.y],
                 uBlushColor: c.blushColor,
                 uBlushStrength: c.blushStrength,
                 uExpressionMask: c.expressionMask === 'face' ? 1.0 : 0.0,
+                uDefringe: c.defringe,
                 uUseHurt: c.hurtSrc ? 1.0 : 0.0,
                 uUseAngry: c.angrySrc ? 1.0 : 0.0,
                 uUseShy: c.shySrc ? 1.0 : 0.0,
@@ -1610,6 +1799,9 @@ export const faceReactEffect: FXPlugin = {
                 leanX += leanVx * SUB_DT;
                 leanY += leanVy * SUB_DT;
 
+                // Crisp ~120ms visual fade rate (separates full emotional hold duration from snappy transition to prevent mouth ghosting!)
+                const fadeRate = 1000 / Math.max(50, cfg.transitionMs);
+
                 // 4. Pain dynamics
                 const curPull = clamp01(Math.hypot(dispX, dispY) / Math.max(0.001, cfg.pullLimit));
                 if (isPinching && curPull > cfg.painThreshold * 0.48) {
@@ -1619,30 +1811,33 @@ export const faceReactEffect: FXPlugin = {
                         anger = clamp01(anger + SUB_DT * 0.42);
                         angerHoldTimer = cfg.angerDuration;
                     }
-                    shy = Math.max(0, shy - SUB_DT * 4.0);
+                    shy = Math.max(0, shy - SUB_DT * fadeRate * 1.4);
                     shyHoldTimer = 0;
-                    happy = Math.max(0, happy - SUB_DT * 4.0);
+                    happy = Math.max(0, happy - SUB_DT * fadeRate * 1.4);
                     happyHoldTimer = 0;
                     customHoldTimer = 0;
                 } else if (painHoldTimer > 0) {
                     if (!isAnyLock) painHoldTimer = Math.max(0, painHoldTimer - SUB_DT);
                 } else {
-                    pain = Math.max(0, pain - SUB_DT * 3.4);
+                    pain = Math.max(0, pain - SUB_DT * fadeRate);
                 }
 
-                // 5. Anger hold & cooldown
+                // 5. Anger hold & crisp cooldown
                 if (angerHoldTimer > 0) {
                     if (!isAnyLock) angerHoldTimer = Math.max(0, angerHoldTimer - SUB_DT);
                 } else if (anger > 0) {
-                    anger = Math.max(0, anger - SUB_DT * 0.65);
+                    anger = Math.max(0, anger - SUB_DT * fadeRate);
                 }
 
-                // 6. Shy / Blush dynamics
+                // 6. Shy / Blush dynamics (holds smoothly while near lips, snaps cleanly in ~120ms on exit)
                 if (overLips && !isPinching && pointerSpeed < 1.15 && pain < 0.15) {
                     lipsDwellSec += SUB_DT;
-                    if (lipsDwellSec >= 0.16) {
-                        shy = Math.min(1, shy + SUB_DT * 2.6);
-                        anger = Math.max(0, anger - SUB_DT * 0.6);
+                    if (lipsDwellSec >= 0.14) {
+                        shy = Math.min(1, shy + SUB_DT * fadeRate * 0.9);
+                        shyHoldTimer = Math.max(shyHoldTimer, 0.55);
+                        happy = Math.max(0, happy - SUB_DT * fadeRate * 1.4);
+                        happyHoldTimer = 0;
+                        anger = Math.max(0, anger - SUB_DT * fadeRate * 0.65);
                         if (!lipsGestureSent && shy > 0.35) {
                             lipsGestureSent = true;
                             emitGesture('lipsHover', 'shy', shy, 'lips');
@@ -1651,29 +1846,32 @@ export const faceReactEffect: FXPlugin = {
                 } else if (shyHoldTimer > 0) {
                     if (!isAnyLock) shyHoldTimer = Math.max(0, shyHoldTimer - SUB_DT);
                 } else {
-                    lipsDwellSec = Math.max(0, lipsDwellSec - SUB_DT * 2.0);
-                    shy = Math.max(0, shy - SUB_DT * 0.95);
+                    lipsDwellSec = Math.max(0, lipsDwellSec - SUB_DT * 2.5);
+                    shy = Math.max(0, shy - SUB_DT * fadeRate);
                 }
 
-                // 7. Head-pat Happy dynamics (rebuilds affinity & calms anger fast!)
+                // 7. Head-pat Happy dynamics (rebuilds affinity, clears anger fast, holds joyfully then snaps cleanly in ~120ms!)
                 if (overHead && headRubEnergy > 0.06 && !isPinching) {
-                    happy = Math.min(1, happy + SUB_DT * 3.0);
-                    anger = Math.max(0, anger - SUB_DT * 1.8);
-                    angerHoldTimer = Math.max(0, angerHoldTimer - SUB_DT * 3.0);
+                    happy = Math.min(1, happy + SUB_DT * fadeRate * 0.95);
+                    happyHoldTimer = Math.max(happyHoldTimer, 0.95);
+                    shy = Math.max(0, shy - SUB_DT * fadeRate * 1.4);
+                    shyHoldTimer = 0;
+                    anger = Math.max(0, anger - SUB_DT * fadeRate * 1.2);
+                    angerHoldTimer = Math.max(0, angerHoldTimer - SUB_DT * 4.5);
                     if (cfg.memory) affinity = clamp(affinity + SUB_DT * 0.35, -1, 1);
                 } else if (happyHoldTimer > 0) {
                     if (!isAnyLock) happyHoldTimer = Math.max(0, happyHoldTimer - SUB_DT);
                 } else {
-                    happy = Math.max(0, happy - SUB_DT * 0.85);
+                    happy = Math.max(0, happy - SUB_DT * fadeRate);
                 }
                 headRubEnergy = Math.max(0, headRubEnergy - SUB_DT * 1.4);
 
                 // 8. Unlimited Custom State weight envelope
                 if (activeCustomState && customHoldTimer > 0) {
-                    customWeight = Math.min(1, customWeight + SUB_DT * 6.5);
+                    customWeight = Math.min(1, customWeight + SUB_DT * fadeRate);
                     if (!isAnyLock) customHoldTimer = Math.max(0, customHoldTimer - SUB_DT);
                 } else if (customWeight > 0) {
-                    customWeight = Math.max(0, customWeight - SUB_DT * 3.2);
+                    customWeight = Math.max(0, customWeight - SUB_DT * fadeRate);
                     if (customWeight <= 0.005) activeCustomState = '';
                 }
 

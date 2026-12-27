@@ -78,6 +78,14 @@ export interface FaceReactGestureDetail {
 
 export type FaceReactZoneInput = [number, number, number?] | { x: number; y: number; r?: number } | string;
 
+export interface FaceReactZonesConfig {
+    leftCheek?: FaceReactZoneInput;
+    rightCheek?: FaceReactZoneInput;
+    lips?: FaceReactZoneInput;
+    headTop?: FaceReactZoneInput;
+    custom?: FaceReactCustomZone[];
+}
+
 export type UniformValue =
     | number
     | [number, number]
@@ -396,8 +404,8 @@ export interface FXOptions
     damping?: number;
     /** Optional center deadzone for cursor input, normalized from 0 to 0.45. */
     deadzone?: number;
-    /** Normalized progress stops (0-1), one stop per source/frame. */
-    zones?: number[];
+    /** Normalized progress stops (0-1) for motion-scrub, OR hit-zone config object/array/JSON string for face-react. */
+    zones?: number[] | FaceReactZonesConfig | FaceReactCustomZone[] | string;
     /** Alias for damping. */
     smoothing?: number;
     /** On coarse-pointer devices, keep the subject at idle or allow touch tracking. */
@@ -526,10 +534,16 @@ export interface FXOptions
     pinchAnywhere?: boolean;
     /** Cheek bounce spring stiffness rad/s (default: 24) */
     elasticity?: number;
-    /** Max anatomical stretch distance in UV (default: 0.085) */
+    /** Soft-clamped max cheek displacement in UV (default: 0.052 — protects eyes, nostrils & earrings from smearing) */
+    maxStretch?: number;
+    /** Backwards-compatible alias for maxStretch (default: 0.052) */
     pullLimit?: number;
-    /** Soft-tissue Gaussian stretch radius (default: 0.145) */
+    /** Compact-support Gaussian cheek stretch radius (default: 0.072) */
     pinchRadius?: number;
+    /** Alpha defringe & white-matte edge decontamination strength 0-1 (default: 0.75 — eliminates white hair speckles on dark backgrounds) */
+    defringe?: number;
+    /** Expression switch transition duration in ms (default: 120 — crisp swap with zero double-mouth ghosting) */
+    transitionMs?: number;
     /** Pull ratio threshold that triggers pain & anger (default: 0.35) */
     painThreshold?: number;
     /** Seconds anger lingers after releasing a hard cheek pull (default: 2.6) */

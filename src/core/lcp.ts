@@ -101,7 +101,7 @@ export function extractTexturePreloads(
 
     if (options.states && typeof options.states === 'object' && !Array.isArray(options.states)) {
         for (const [stateName, url] of Object.entries(options.states)) {
-            push(url, 'low', `states.${stateName}`);
+            push(url, stateName === 'neutral' && priority ? 'high' : 'low', `states.${stateName}`);
         }
     }
 

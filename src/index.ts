@@ -79,6 +79,7 @@ export type {
     FaceReactEmotionState,
     FaceReactGestureDetail,
     FaceReactZoneInput,
+    FaceReactZonesConfig,
     FXPlugin,
     FXInstance,
     FXOptions,
