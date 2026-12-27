@@ -19,6 +19,7 @@ import type {
     FaceReactGestureDetail,
     FaceReactZoneInput,
     FaceReactZonesConfig,
+    FrostedHandBlendMode,
     ImageFitMode,
     ImagePosition,
     LayerMode,
@@ -2089,6 +2090,95 @@ export function FlipCard({
         disabled
     );
     return React.createElement(as, { ref, ...domRest }, children);
+}
+
+export interface FrostedHandProps extends React.HTMLAttributes<HTMLElement>, DeviceTargetingProps {
+    as?: React.ElementType;
+    /** Hand silhouette width in CSS pixels (default: 220) */
+    size?: number;
+    /** Gaussian blur in px while hovering behind glass (default: 16) */
+    idleBlur?: number;
+    /** Gaussian blur in px when pressed flat against glass (default: 1.5) */
+    pressBlur?: number;
+    /** Shadow opacity while hovering behind glass (default: 0.45) */
+    idleOpacity?: number;
+    /** Shadow opacity when pressed flat against glass (default: 0.95) */
+    pressOpacity?: number;
+    /** 120Hz cursor spring stiffness (default: 140) */
+    stiffness?: number;
+    /** 120Hz cursor spring damping (default: 18) */
+    damping?: number;
+    /** Max velocity-coupled wrist tilt angle in deg (default: 18) */
+    tilt?: number;
+    /** CSS blend mode for live typography contrast inversion (default: 'difference') */
+    blendMode?: FrostedHandBlendMode | string;
+    /** Enable click-and-drag grab-to-scroll with momentum (default: true) */
+    grabScroll?: boolean;
+    /** Render subtle frosted-glass satin grain sheen (default: true) */
+    frostedOverlay?: boolean;
+    /** Hide native OS cursor inside the frosted stage (default: false) */
+    hideCursor?: boolean;
+    /** Optional custom silhouette SVG/PNG URL */
+    silhouetteSrc?: string;
+    /** Auto-invert dark custom silhouettes in difference/exclusion mode (default: true) */
+    invertSilhouette?: boolean;
+    /** Built-in hand shadow color for 'normal' / 'multiply' blend modes (default: '#090b0f') */
+    handColor?: string;
+    /** Keep the hand softly resting behind the glass before pointer hover (default: true) */
+    showWhenIdle?: boolean;
+    respectReducedMotion?: boolean;
+    disabled?: boolean;
+}
+
+export function FrostedHand({
+    as = 'div',
+    size = 220,
+    idleBlur = 16,
+    pressBlur = 1.5,
+    idleOpacity = 0.45,
+    pressOpacity = 0.95,
+    stiffness = 140,
+    damping = 18,
+    tilt = 18,
+    blendMode = 'difference',
+    grabScroll = true,
+    frostedOverlay = true,
+    hideCursor = false,
+    silhouetteSrc,
+    invertSilhouette = true,
+    handColor = '#090b0f',
+    showWhenIdle = true,
+    respectReducedMotion = true,
+    disabled = false,
+    children,
+    ...rest
+}: FrostedHandProps) {
+    const { deviceOpts, externalRef, domRest } = splitDeviceProps(rest);
+    const ref = useFX<HTMLElement>(
+        'frosted-hand',
+        {
+            size,
+            idleBlur,
+            pressBlur,
+            idleOpacity,
+            pressOpacity,
+            stiffness,
+            damping,
+            tilt,
+            blendMode,
+            grabScroll,
+            frostedOverlay,
+            hideCursor,
+            silhouetteSrc,
+            invertSilhouette,
+            handColor,
+            showWhenIdle,
+            respectReducedMotion,
+            ...deviceOpts,
+        },
+        disabled
+    );
+    return React.createElement(as, { ref: mergeRefs(ref, externalRef), ...domRest }, children);
 }
 
 export function StarfieldWarp({

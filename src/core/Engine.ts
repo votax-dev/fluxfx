@@ -832,6 +832,11 @@ export class FluxEngine {
             'pinchAnywhere',
             'memory',
             'watchTyping',
+            'grabScroll',
+            'frostedOverlay',
+            'hideCursor',
+            'invertSilhouette',
+            'showWhenIdle',
         ]);
         const stringProps = new Set([
             'text',
@@ -881,6 +886,9 @@ export class FluxEngine {
             'locale',
             'separator',
             'defer',
+            'silhouetteSrc',
+            'handColor',
+            'blendMode',
         ]);
         const listProps = new Set(['colors', 'lightColors', 'darkColors', 'scrollColors', 'frames', 'sources', 'devices']);
 

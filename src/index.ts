@@ -16,6 +16,7 @@ import { cardStackEffect } from './effects/dom/cardStack';
 import { cardRevealEffect } from './effects/dom/cardReveal';
 import { typewriterEffect, countUpEffect } from './effects/dom/text';
 import { flipCardEffect } from './effects/dom/ui';
+import { frostedHandEffect } from './effects/dom/frostedHand';
 import { fractureSurfaceRevealEffect } from './effects/webgl/fractureSurfaceReveal';
 import { faceReactEffect } from './effects/webgl/faceReact';
 import { compileScene, mountScene } from './core/scene';
@@ -43,7 +44,8 @@ engine
     .register(cardRevealEffect)
     .register(typewriterEffect)
     .register(countUpEffect)
-    .register(flipCardEffect);
+    .register(flipCardEffect)
+    .register(frostedHandEffect);
 
 patternEffects.forEach((fx) => engine.register(fx));
 engine.register(fractureSurfaceRevealEffect);
@@ -80,6 +82,8 @@ export type {
     FaceReactGestureDetail,
     FaceReactZoneInput,
     FaceReactZonesConfig,
+    FrostedHandBlendMode,
+    FrostedHandOptions,
     FXPlugin,
     FXInstance,
     FXOptions,

@@ -21,7 +21,8 @@ export type SceneEffectName =
     | 'card-reveal'
     | 'typewriter'
     | 'count-up'
-    | 'flip-card';
+    | 'flip-card'
+    | 'frosted-hand';
 
 const SUPPORTED_SCENE_EFFECTS: ReadonlySet<string> = new Set<SceneEffectName>([
     'aurora',
@@ -44,6 +45,7 @@ const SUPPORTED_SCENE_EFFECTS: ReadonlySet<string> = new Set<SceneEffectName>([
     'typewriter',
     'count-up',
     'flip-card',
+    'frosted-hand',
 ]);
 
 export interface SceneEffect {

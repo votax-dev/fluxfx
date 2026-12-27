@@ -43,6 +43,43 @@ export type FaceReactEmotionState = 'neutral' | 'hurt' | 'angry' | 'shy' | 'happ
 
 export type FaceReactDeformMode = 'pinch' | 'squish' | 'auto';
 
+export type FrostedHandBlendMode = 'difference' | 'exclusion' | 'normal' | 'multiply';
+
+export interface FrostedHandOptions {
+    /** Hand silhouette width in CSS pixels (default: 220) */
+    size?: number;
+    /** Gaussian blur in px while hovering behind frosted glass (default: 16) */
+    idleBlur?: number;
+    /** Gaussian blur in px when pressed flat against frosted glass (default: 1.5) */
+    pressBlur?: number;
+    /** Shadow opacity while hovering behind glass (default: 0.45) */
+    idleOpacity?: number;
+    /** Shadow opacity when pressed flat against glass (default: 0.95) */
+    pressOpacity?: number;
+    /** 120Hz cursor spring stiffness (default: 140) */
+    stiffness?: number;
+    /** 120Hz cursor spring damping (default: 18) */
+    damping?: number;
+    /** Maximum velocity-coupled wrist tilt angle in degrees (default: 18) */
+    tilt?: number;
+    /** CSS blend mode for typography contrast inversion (default: 'difference') */
+    blendMode?: FrostedHandBlendMode | string;
+    /** Enable physical click-and-drag scrolling with momentum (default: true) */
+    grabScroll?: boolean;
+    /** Render subtle frosted-glass satin grain sheen over the stage (default: true) */
+    frostedOverlay?: boolean;
+    /** Hide native OS cursor inside the frosted stage (default: false) */
+    hideCursor?: boolean;
+    /** Optional custom silhouette SVG or PNG URL (hand, paw, logo, ghost) */
+    silhouetteSrc?: string;
+    /** Auto-invert dark custom silhouettes in difference/exclusion blend modes (default: true) */
+    invertSilhouette?: boolean;
+    /** Built-in hand shadow color used in 'normal' / 'multiply' blend modes (default: '#090b0f') */
+    handColor?: string;
+    /** Keep the hand softly resting behind the glass before pointer hover (default: true) */
+    showWhenIdle?: boolean;
+}
+
 export interface FaceReactCustomZone {
     name: string;
     x: number;
@@ -318,7 +355,8 @@ export interface FXOptions
         PendulumOptions,
         CardStackOptions,
         Omit<CardRevealOptions, 'trigger'>,
-        Omit<BrushRevealOptions, 'onReady' | 'parallax' | 'mode'> {
+        Omit<BrushRevealOptions, 'onReady' | 'parallax' | 'mode'>,
+        Omit<FrostedHandOptions, 'damping' | 'blendMode'> {
     speed?: number;
     quality?: QualityLevel;
     bgColor?: string;

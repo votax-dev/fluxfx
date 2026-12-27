@@ -38,6 +38,7 @@ const SECONDARY_TEXTURE_KEYS = [
     'happySrc',
     'blinkSrc',
     'talkSrc',
+    'silhouetteSrc',
 ] as const;
 
 type IdleDeadlineLike = { didTimeout: boolean; timeRemaining: () => number };
