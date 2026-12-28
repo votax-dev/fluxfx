@@ -84,6 +84,7 @@ export type {
     FaceReactZonesConfig,
     FrostedHandBlendMode,
     FrostedHandOptions,
+    FrostedHandTone,
     FXPlugin,
     FXInstance,
     FXOptions,

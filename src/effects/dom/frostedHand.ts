@@ -1,11 +1,11 @@
-import type { FXOptions, FXPlugin, FrostedHandBlendMode } from '../../core/types';
+import type { FXOptions, FXPlugin, FrostedHandBlendMode, FrostedHandTone } from '../../core/types';
 
 const INTERACTIVE_SELECTOR =
     'a, button, input, textarea, select, option, label, summary, [contenteditable="true"], [role="button"], [role="link"], [data-fx-no-grab]';
 
 const FIXED_DT = 1 / 120;
 const MAX_FRAME_DT = 0.05;
-// Tall portrait heightfield FBO (3:4.2 ratio) to hold full slender human hand + extended fading forearm
+// Portrait heightfield FBO (3:4) to hold full slender human hand + extended fading forearm
 const HEIGHT_FBO_W = 384;
 const HEIGHT_FBO_H = 512;
 
@@ -22,6 +22,17 @@ function normalizeBlendMode(raw: unknown): FrostedHandBlendMode {
         return raw;
     }
     return 'difference';
+}
+
+function normalizeTone(raw: unknown): FrostedHandTone {
+    if (raw === 'warm-skin' || raw === 'ice' || raw === 'noir') return raw;
+    return 'noir';
+}
+
+function toneToIndex(tone: FrostedHandTone): number {
+    if (tone === 'warm-skin') return 1;
+    if (tone === 'ice') return 2;
+    return 0;
 }
 
 function isDifferenceBlend(mode: FrostedHandBlendMode): boolean {
@@ -52,7 +63,7 @@ function buildNoiseDataUri(): string {
     const svg =
         `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">` +
         `<filter id="n"><feTurbulence type="fractalNoise" baseFrequency="0.88" numOctaves="2" stitchTiles="stitch"/></filter>` +
-        `<rect width="128" height="128" filter="url(#n)" opacity="0.46"/>` +
+        `<rect width="128" height="128" filter="url(#n)" opacity="0.44"/>` +
         `</svg>`;
     return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
@@ -73,17 +84,20 @@ function isScrollableElement(el: HTMLElement): boolean {
     return allowsScroll && el.scrollHeight > el.clientHeight + 2;
 }
 
-function isInteractiveTarget(target: EventTarget | null, root: HTMLElement): boolean {
-    if (!(target instanceof Element)) return false;
+function findInteractiveTarget(target: EventTarget | null, root: HTMLElement): HTMLElement | null {
+    if (!(target instanceof Element)) return null;
     const hit = target.closest(INTERACTIVE_SELECTOR);
-    if (!hit) return false;
-    return hit !== root && root.contains(hit);
+    if (!hit || hit === root || !root.contains(hit)) return null;
+    return hit instanceof HTMLElement ? hit : null;
 }
 
 // ============================================================================
-// WebGL2 Shaders: Realistic Slender Human Hand + Extended Fading Forearm,
-// Solid-Occupancy Depth-Modulated Frosted Scattering (Zero Palm Donut Hole),
-// Subtle Etched-Glass Contact Edge (minBlur >= 1.8px), Opt-in Micro-Condensation
+// WebGL2 Shaders v3:
+// - Dual Depth-Map Pose Morphing (UV-warped continuous iso-contour, zero ghosting)
+// - Built-In Relaxed -> Flat Pressed Slender 3D SDF Parity
+// - Tight Crisp Dark Core + Subtle Etched-Glass Penumbra + FTIR Rim & Micro-Grain
+// - Elbow-Anchored IK Arm Swing (±28 deg), Tone Grading, Boundary Micro-Squash
+// - Opt-in Fingertip-Only Condensation + Dual-Hand Multi-Touch
 // ============================================================================
 
 const QUAD_VERT = `#version 300 es
@@ -101,17 +115,12 @@ void main() {
 }`;
 
 /**
- * Pass 1: Continuous 3D Anatomical Human Hand + Extended Forearm Heightfield
- * baked into a 384x512 portrait mipmapped FBO.
+ * Pass 1: Continuous 3D Hand + Extended Forearm Heightfield (384x512 mipmapped FBO).
  *
- * Strictly separates SILHOUETTE OCCUPANCY (G) from GLASS-CONTACT DEPTH z(x, y) (R):
- *   R = z(x, y) in [0, 1] — distance behind frosted glass:
- *         0.02..0.10 = fingertips, thumb pad, metacarpal ridge & palm heel (closest to glass)
- *         0.28..0.36 = recessed hollow palmar arch (modest depth — NEVER a white donut hole!)
- *         0.35..1.00 = wrist & extended forearm receding smoothly into deep frost
- *   G = occupancy(x, y) in [0, 1] — SOLID 1.0 across entire palm & fingers, smoothly fading
- *         down the lower forearm only.
- *   B = contactPad(x, y) in [0, 1] — sharpest fingertip/thumb/palm-heel contact regions.
+ * Outputs:
+ *   R = z(x, y) in [0, 1] — glass-contact depth (0.02 = closest to glass, 0.24..0.30 = palm arch, 0.35..1.0 = receding forearm)
+ *   G = occ(x, y) in [0, 1] — SOLID 1.0 across entire hand & palm, tapering cleanly down lower forearm
+ *   B = tipPad(x, y) in [0, 1] — tight distal fingertip pulp mask (exclusively for opt-in fingertip condensation)
  *   A = 1.0
  */
 const HEIGHT_FRAG = `#version 300 es
@@ -119,12 +128,15 @@ precision highp float;
 in vec2 vUv;
 out vec4 fragColor;
 
-uniform float uHertz;       // pow(F, 1/3) in [0..1.20]
-uniform float uPress;       // raw effective press force [0..1.35]
-uniform vec2 uShear;        // stick-slip drag shear (fingertips stick, palm/forearm flex)
+uniform float uHertz;         // pow(F, 1/3) in [0..1.20]
+uniform float uPress;         // raw effective press [0..1.35]
+uniform float uMorph;         // smooth pose morph 0.0 = relaxed hover -> 1.0 = flat pressed open
+uniform vec2 uShear;          // stick-slip drag shear
 uniform sampler2D uCustomTex;
-uniform float uCustomMode;  // 0 = built-in 3D slender hand+forearm, 1 = depthMapSrc, 2 = silhouetteSrc
-uniform vec2 uCustomAspect; // (texW/texH, 1.0)
+uniform sampler2D uRelaxedTex;
+uniform float uCustomMode;    // 0 = built-in slender SDF, 1 = depthMapSrc, 2 = silhouetteSrc
+uniform float uHasRelaxed;    // 1.0 when relaxedDepthMapSrc is loaded
+uniform vec2 uCustomAspect;   // (texW/texH, 1.0)
 
 float smin(float a, float b, float k) {
   float h = max(k - abs(a - b), 0.0) / max(k, 1e-4);
@@ -136,8 +148,6 @@ float smax(float a, float b, float k) {
   return max(a, b) + h * h * k * 0.25;
 }
 
-// Tapered anatomical phalanx / limb capsule: returns vec2(signedDist, elevationH in [0..1])
-// Narrower distal taper + organic joint contour (never rubber-glove sausage tubes)
 vec2 boneCapsule(
   vec2 p,
   vec2 a,
@@ -152,21 +162,18 @@ vec2 boneCapsule(
   vec2 ba = b - a;
   float len2 = max(dot(ba, ba), 1e-5);
   float t = clamp(dot(p - a, ba) / len2, 0.0, 1.0);
-  // Subtle human phalanx contour: gentle taper toward distal tip, slight knuckle/pulp fullness
-  float contour = 1.0 - 0.04 * sin(t * 3.14159265) - tipPad * 0.06 * smoothstep(0.76, 1.0, t);
+  float contour = 1.0 - 0.04 * sin(t * 3.14159265) - tipPad * 0.055 * smoothstep(0.76, 1.0, t);
   float r = mix(ra, rb, t) * contour;
   float d = length(p - mix(a, b, t));
   float sd = d - r;
   float u = clamp(d / max(r, 1e-4), 0.0, 1.0);
   float dome = sqrt(max(0.0, 1.0 - u * u));
-  // Subtle Hertzian crest flattening when pressed against glass
-  float flatDome = mix(dome, pow(dome, 0.72), clamp(uHertz * 0.48, 0.0, 0.6));
-  float centerH = mix(hA, hB, t) + tipPad * 0.07 * smoothstep(0.58, 0.96, t) * dome;
+  float flatDome = mix(dome, pow(dome, 0.72), clamp(uHertz * 0.45, 0.0, 0.58));
+  float centerH = mix(hA, hB, t) + tipPad * 0.06 * smoothstep(0.58, 0.96, t) * dome;
   float h = clamp(centerH - domeAmp * (1.0 - flatDome), 0.0, 1.0);
   return vec2(sd, h);
 }
 
-// Smooth anatomical ellipsoid pad (thenar, hypothenar, palm body)
 vec2 softEllip(vec2 p, vec2 center, vec2 radii, float angle, float hPeak, float domeAmp) {
   vec2 q = p - center;
   float c = cos(angle), s = sin(angle);
@@ -180,10 +187,15 @@ vec2 softEllip(vec2 p, vec2 center, vec2 radii, float angle, float hPeak, float 
   return vec2(sd, h);
 }
 
+float sampleDepthLum(sampler2D tex, vec2 uv) {
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0.0;
+  vec4 t = texture(tex, vec2(uv.x, 1.0 - uv.y));
+  return dot(t.rgb, vec3(0.299, 0.587, 0.114)) * t.a;
+}
+
 void main() {
-  // Custom grayscale depthMapSrc (1) or alpha silhouetteSrc (2)
+  // Custom grayscale depthMapSrc (+ optional relaxedDepthMapSrc pose morph!) or silhouetteSrc
   if (uCustomMode > 0.5) {
-    // Portrait FBO aspect = 384 / 512 = 0.75
     vec2 fboAspect = vec2(0.75, 1.0);
     vec2 p = (vUv - 0.5) * fboAspect;
 
@@ -193,7 +205,6 @@ void main() {
     float shearMask = smoothstep(0.18, -0.45, q.y);
     q -= uShear * 0.075 * shearMask;
 
-    // Fit custom texture cleanly inside padded box [0.80] so blur never hits FBO edges
     float targetH = 0.84;
     float targetW = targetH * uCustomAspect.x;
     if (targetW > 0.66) {
@@ -202,103 +213,134 @@ void main() {
       targetH *= shrink;
     }
     vec2 texUv = vec2(q.x / max(targetW, 1e-4), q.y / max(targetH, 1e-4)) + 0.5;
-    if (texUv.x < 0.0 || texUv.x > 1.0 || texUv.y < 0.0 || texUv.y > 1.0) {
+    if (texUv.x < -0.04 || texUv.x > 1.04 || texUv.y < -0.04 || texUv.y > 1.04) {
       fragColor = vec4(1.0, 0.0, 0.0, 1.0);
       return;
     }
 
-    vec4 tex = texture(uCustomTex, vec2(texUv.x, 1.0 - texUv.y));
     if (uCustomMode < 1.5) {
-      // Grayscale heightmap: bright (1.0) = closest to glass, dark -> receding forearm / bg
-      float lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
-      float h = lum * tex.a;
-      // Solid silhouette occupancy across fingers/palm; fades smoothly along bottom forearm
+      float m = smoothstep(0.0, 1.0, clamp(uMorph, 0.0, 1.0));
+      float h = 0.0;
+
+      if (uHasRelaxed > 0.5) {
+        // Dual Depth-Map UV-Advected Pose Morphing (ZERO double-exposure ghosting!)
+        // Wrist/palm stay 100% locked; only the upper finger fan warps softly along its splay axis
+        vec2 pivot = vec2(0.50, 0.48);
+        vec2 rel = texUv - pivot;
+        float fingerMask = smoothstep(0.42, 0.78, texUv.y);
+        // Relaxed -> Flat opens fingers slightly outward & extends tips upward
+        vec2 uvRelax = pivot + vec2(rel.x / (1.0 + 0.055 * m * fingerMask), rel.y / (1.0 + 0.045 * m * fingerMask));
+        vec2 uvFlat  = pivot + vec2(rel.x * (1.0 + 0.055 * (1.0 - m) * fingerMask), rel.y * (1.0 + 0.045 * (1.0 - m) * fingerMask));
+
+        float hRelax = sampleDepthLum(uRelaxedTex, uvRelax);
+        float hFlat  = sampleDepthLum(uCustomTex, uvFlat);
+        // Continuous heightfield blend + single sharp iso-contour eliminates ghost outlines!
+        h = mix(hRelax, hFlat, m);
+      } else {
+        // Single depthMapSrc still gets smooth relaxed->flat finger uncurl warp
+        vec2 pivot = vec2(0.50, 0.48);
+        vec2 rel = texUv - pivot;
+        float fingerMask = smoothstep(0.45, 0.80, texUv.y);
+        float curlAmt = (1.0 - m) * fingerMask;
+        vec2 uvWarped = pivot + vec2(rel.x * (1.0 + 0.04 * curlAmt), rel.y * (1.0 + 0.045 * curlAmt));
+        h = sampleDepthLum(uCustomTex, uvWarped);
+      }
+
       float forearmEndFade = smoothstep(0.0, 0.14, texUv.y);
-      float occ = smoothstep(0.035, 0.15, h) * forearmEndFade;
-      // Clamp interior palm depth modestly so there is NEVER a white donut hole inside the palm
+      // Single clean iso-contour occupancy across entire hand & palm (solid, zero ghosting)
+      float occ = smoothstep(0.055, 0.175, h) * forearmEndFade;
+
+      // Keep palm belly solid & rich while preserving authentic depth contrast:
+      // fingertips/palm heels z ≈ 0.02..0.10, recessed palm center z ≈ 0.18..0.28, forearm 0.36..1.0
       float zDepth = clamp(1.0 - h, 0.02, 0.98);
-      // Map forearm vertical drop smoothly toward deep frost
-      float forearmRecede = smoothstep(0.36, 0.02, texUv.y);
-      zDepth = clamp(max(zDepth, forearmRecede * 0.88), 0.02, 1.0);
-      float pad = smoothstep(0.20, 0.04, zDepth) * occ;
-      fragColor = vec4(zDepth, occ, pad, 1.0);
+      // Slightly seal palm interior under press so it never turns pale/X-ray grey
+      float palmInterior = smoothstep(0.30, 0.44, texUv.y) * smoothstep(0.66, 0.50, texUv.y);
+      zDepth = mix(zDepth, zDepth * 0.72, palmInterior * m * 0.65);
+
+      float forearmRecede = smoothstep(0.34, 0.02, texUv.y);
+      zDepth = clamp(max(zDepth, forearmRecede * 0.90), 0.02, 1.0);
+
+      // Tight fingertip-only contact mask (upper fingers + thumb tip only, never wide palm!)
+      float upperTips = smoothstep(0.62, 0.74, texUv.y) + smoothstep(0.62, 0.78, texUv.x) * smoothstep(0.46, 0.56, texUv.y) * smoothstep(0.68, 0.58, texUv.y);
+      float tipPad = clamp(upperTips, 0.0, 1.0) * smoothstep(0.16, 0.04, zDepth) * occ;
+      fragColor = vec4(zDepth, occ, tipPad, 1.0);
     } else {
-      // Custom alpha silhouette PNG/SVG: solid occupancy + smooth wrist-to-tip depth gradient
+      vec4 tex = texture(uCustomTex, vec2(texUv.x, 1.0 - texUv.y));
       float occ = tex.a;
       float forearmFade = smoothstep(0.0, 0.18, texUv.y);
-      float zDepth = mix(0.82, 0.08, smoothstep(0.04, 0.72, texUv.y));
-      float pad = smoothstep(0.22, 0.08, zDepth) * occ;
-      fragColor = vec4(zDepth, occ * mix(0.25, 1.0, forearmFade), pad, 1.0);
+      float zDepth = mix(0.84, 0.06, smoothstep(0.04, 0.72, texUv.y));
+      float tipPad = smoothstep(0.66, 0.80, texUv.y) * occ;
+      fragColor = vec4(zDepth, occ * mix(0.25, 1.0, forearmFade), tipPad, 1.0);
     }
     return;
   }
 
   // ==========================================================================
-  // Built-in Slender Human Right Hand + Extended Fading Forearm (Zero-Asset)
-  // Coordinate system: portrait [-1.05..1.05] x [-1.85..0.95] (palm centered ~ y=0.05)
+  // Built-in Slender Human Hand + Extended Fading Forearm (Zero-Asset SDF)
+  // Mirrors the exact same Relaxed-Curled (hover) -> Flat-Open (pressed) morph!
   // ==========================================================================
   vec2 p = vec2((vUv.x - 0.5) * 2.10, (vUv.y - 0.5) * 2.80 - 0.36);
 
-  // Stick-slip drag shear: fingertips grip glass while palm & forearm trail slightly
   float shearMask = smoothstep(0.28, -0.78, p.y);
   p -= uShear * 0.11 * shearMask;
 
-  // Natural relaxed ergonomic forearm entry angle (~-6 deg)
-  float ang0 = -0.105;
+  float ang0 = -0.095;
   float ca = cos(ang0), sa = sin(ang0);
   p = mat2(ca, -sa, sa, ca) * p;
 
-  // Relaxed (hover) -> gently pressed & slightly splayed (press) micro-pose (~3% spread)
-  float splay = 0.030 * uHertz;
-  float padFlat = 1.0 + 0.065 * uHertz;
+  float m = smoothstep(0.0, 1.0, clamp(uMorph, 0.0, 1.0));
+  float curl = 1.0 - m; // 1.0 = relaxed/slightly curled hover, 0.0 = flat pressed open
+  float splay = 0.032 * uHertz;
+  float padFlat = 1.0 + 0.06 * uHertz;
 
-  // ---- 1. SLENDER NATURALLY TAPERED FINGERS (narrow realistic inter-finger gaps!) ----
-  // Thumb: emerges organically from lower-left thenar curve (~34 deg angle, slender & natural)
-  vec2 th0 = vec2(-0.24, -0.16);
-  vec2 th1 = vec2(-0.43, -0.01) + vec2(-splay * 0.9, splay * 0.15);
-  vec2 th2 = vec2(-0.56, 0.145) + vec2(-splay * 1.35, splay * 0.35);
-  vec2 cTh1 = boneCapsule(p, th0, th1, 0.078 * padFlat, 0.064 * padFlat, 0.86, 0.85, 0.12, 0.0);
-  vec2 cTh2 = boneCapsule(p, th1, th2, 0.063 * padFlat, 0.049 * padFlat, 0.85, 0.96, 0.12, 1.0);
+  // Fingertip height rises cleanly as fingers unfurl flat against the glass (0.86 relaxed -> 0.99 pressed)
+  float tipH = mix(0.86, 0.99, m);
+  float knuckH = mix(0.92, 0.88, m);
 
-  // Index finger: slender, close to middle finger, gentle ergonomic curve
-  vec2 ix0 = vec2(-0.185, 0.15);
-  vec2 ix1 = vec2(-0.228, 0.445) + vec2(-splay * 0.70, splay * 0.30);
-  vec2 ix2 = vec2(-0.242, 0.725) + vec2(-splay * 1.05, splay * 0.65);
-  vec2 cIx1 = boneCapsule(p, ix0, ix1, 0.062 * padFlat, 0.053 * padFlat, 0.84, 0.80, 0.12, 0.0);
-  vec2 cIx2 = boneCapsule(p, ix1, ix2, 0.052 * padFlat, 0.041 * padFlat, 0.80, 0.98, 0.11, 1.0);
+  // Thumb: closer/relaxed on hover, gently splayed & flattened on press
+  vec2 th0 = vec2(-0.235, -0.155);
+  vec2 th1 = vec2(-0.415, -0.015) + vec2(0.025 * curl - splay * 0.85, splay * 0.15);
+  vec2 th2 = vec2(-0.545, 0.140) + vec2(0.045 * curl - splay * 1.25, -0.025 * curl + splay * 0.30);
+  vec2 cTh1 = boneCapsule(p, th0, th1, 0.076 * padFlat, 0.062 * padFlat, 0.88, 0.86, 0.11, 0.0);
+  vec2 cTh2 = boneCapsule(p, th1, th2, 0.061 * padFlat, 0.047 * padFlat, 0.86, tipH - 0.02, 0.11, 1.0);
 
-  // Middle finger: longest, slender, centered axis
-  vec2 md0 = vec2(-0.042, 0.18);
-  vec2 md1 = vec2(-0.044, 0.505) + vec2(-splay * 0.12, splay * 0.40);
-  vec2 md2 = vec2(-0.036, 0.825) + vec2(-splay * 0.18, splay * 0.75);
-  vec2 cMd1 = boneCapsule(p, md0, md1, 0.064 * padFlat, 0.055 * padFlat, 0.85, 0.81, 0.12, 0.0);
-  vec2 cMd2 = boneCapsule(p, md1, md2, 0.054 * padFlat, 0.042 * padFlat, 0.81, 0.99, 0.11, 1.0);
+  // Index finger: relaxed slightly tucked & curled -> unfurls flat
+  vec2 ix0 = vec2(-0.180, 0.15);
+  vec2 ix1 = vec2(-0.220, 0.44) + vec2(0.020 * curl - splay * 0.65, -0.015 * curl + splay * 0.25);
+  vec2 ix2 = vec2(-0.232, 0.72) + vec2(0.036 * curl - splay * 0.95, -0.055 * curl + splay * 0.55);
+  vec2 cIx1 = boneCapsule(p, ix0, ix1, 0.061 * padFlat, 0.052 * padFlat, knuckH, 0.84, 0.11, 0.0);
+  vec2 cIx2 = boneCapsule(p, ix1, ix2, 0.051 * padFlat, 0.040 * padFlat, 0.84, tipH, 0.10, 1.0);
 
-  // Ring finger: naturally close to middle finger, slender taper
-  vec2 rg0 = vec2(0.098, 0.16);
-  vec2 rg1 = vec2(0.132, 0.475) + vec2(splay * 0.48, splay * 0.32);
-  vec2 rg2 = vec2(0.162, 0.755) + vec2(splay * 0.82, splay * 0.65);
-  vec2 cRg1 = boneCapsule(p, rg0, rg1, 0.060 * padFlat, 0.051 * padFlat, 0.84, 0.79, 0.12, 0.0);
-  vec2 cRg2 = boneCapsule(p, rg1, rg2, 0.050 * padFlat, 0.039 * padFlat, 0.79, 0.97, 0.11, 1.0);
+  // Middle finger
+  vec2 md0 = vec2(-0.040, 0.18);
+  vec2 md1 = vec2(-0.042, 0.50) + vec2(-splay * 0.10, -0.015 * curl + splay * 0.35);
+  vec2 md2 = vec2(-0.035, 0.82) + vec2(-splay * 0.16, -0.060 * curl + splay * 0.65);
+  vec2 cMd1 = boneCapsule(p, md0, md1, 0.063 * padFlat, 0.054 * padFlat, knuckH + 0.01, 0.85, 0.11, 0.0);
+  vec2 cMd2 = boneCapsule(p, md1, md2, 0.053 * padFlat, 0.041 * padFlat, 0.85, tipH + 0.01, 0.10, 1.0);
 
-  // Pinky finger: tucked naturally closer to ring finger, delicate slender taper
-  vec2 pk0 = vec2(0.225, 0.085);
-  vec2 pk1 = vec2(0.295, 0.315) + vec2(splay * 0.85, splay * 0.22);
-  vec2 pk2 = vec2(0.358, 0.535) + vec2(splay * 1.25, splay * 0.48);
-  vec2 cPk1 = boneCapsule(p, pk0, pk1, 0.052 * padFlat, 0.044 * padFlat, 0.82, 0.77, 0.11, 0.0);
-  vec2 cPk2 = boneCapsule(p, pk1, pk2, 0.043 * padFlat, 0.034 * padFlat, 0.77, 0.94, 0.10, 1.0);
+  // Ring finger
+  vec2 rg0 = vec2(0.095, 0.16);
+  vec2 rg1 = vec2(0.128, 0.47) + vec2(-0.018 * curl + splay * 0.45, -0.015 * curl + splay * 0.28);
+  vec2 rg2 = vec2(0.156, 0.75) + vec2(-0.034 * curl + splay * 0.75, -0.055 * curl + splay * 0.55);
+  vec2 cRg1 = boneCapsule(p, rg0, rg1, 0.059 * padFlat, 0.050 * padFlat, knuckH, 0.83, 0.11, 0.0);
+  vec2 cRg2 = boneCapsule(p, rg1, rg2, 0.049 * padFlat, 0.038 * padFlat, 0.83, tipH - 0.01, 0.10, 1.0);
 
-  // ---- 2. PROPORTIONED PALM, METACARPAL RIDGE & EXTENDED TAPERED FOREARM ----
-  vec2 palmBody = softEllip(p, vec2(0.015, -0.085), vec2(0.275 * padFlat, 0.295), -0.04, 0.78, 0.14);
-  vec2 metaPad = boneCapsule(p, vec2(-0.18, 0.11), vec2(0.215, 0.055), 0.088 * padFlat, 0.078 * padFlat, 0.91, 0.89, 0.12, 0.0);
-  vec2 thenar = softEllip(p, vec2(-0.155, -0.205), vec2(0.145 * padFlat, 0.185 * padFlat), 0.36, 0.93, 0.14);
-  vec2 hypothenar = softEllip(p, vec2(0.188, -0.185), vec2(0.112 * padFlat, 0.205 * padFlat), -0.16, 0.92, 0.14);
-  vec2 thumbWeb = softEllip(p, vec2(-0.265, -0.015), vec2(0.085, 0.080), 0.52, 0.76, 0.12);
-  vec2 wristNarrow = boneCapsule(p, vec2(0.01, -0.34), vec2(0.045, -0.62), 0.158, 0.148, 0.72, 0.54, 0.14, 0.0);
-  // Extended tapered forearm (~50% of total silhouette height) receding continuously into frost
-  vec2 forearm = boneCapsule(p, vec2(0.045, -0.60), vec2(0.145, -1.72), 0.148, 0.205, 0.54, 0.04, 0.16, 0.0);
+  // Pinky finger
+  vec2 pk0 = vec2(0.220, 0.085);
+  vec2 pk1 = vec2(0.288, 0.31) + vec2(-0.025 * curl + splay * 0.80, -0.012 * curl + splay * 0.20);
+  vec2 pk2 = vec2(0.348, 0.53) + vec2(-0.046 * curl + splay * 1.15, -0.048 * curl + splay * 0.42);
+  vec2 cPk1 = boneCapsule(p, pk0, pk1, 0.051 * padFlat, 0.043 * padFlat, knuckH - 0.02, 0.81, 0.10, 0.0);
+  vec2 cPk2 = boneCapsule(p, pk1, pk2, 0.042 * padFlat, 0.033 * padFlat, 0.81, tipH - 0.03, 0.09, 1.0);
 
-  // ---- 3. CLEAN ANATOMICAL UNION (SOLID OCCUPANCY) ----
+  // Palm & extended tapered forearm
+  vec2 palmBody = softEllip(p, vec2(0.015, -0.085), vec2(0.272 * padFlat, 0.295), -0.04, 0.84, 0.12);
+  vec2 metaPad = boneCapsule(p, vec2(-0.175, 0.11), vec2(0.21, 0.055), 0.088 * padFlat, 0.078 * padFlat, 0.93, 0.91, 0.11, 0.0);
+  vec2 thenar = softEllip(p, vec2(-0.152, -0.205), vec2(0.145 * padFlat, 0.185 * padFlat), 0.36, 0.95, 0.12);
+  vec2 hypothenar = softEllip(p, vec2(0.185, -0.185), vec2(0.112 * padFlat, 0.205 * padFlat), -0.16, 0.94, 0.12);
+  vec2 thumbWeb = softEllip(p, vec2(-0.260, -0.015), vec2(0.085, 0.080), 0.52, 0.80, 0.11);
+  vec2 wristNarrow = boneCapsule(p, vec2(0.01, -0.34), vec2(0.045, -0.62), 0.156, 0.146, 0.74, 0.55, 0.13, 0.0);
+  vec2 forearm = boneCapsule(p, vec2(0.045, -0.60), vec2(0.145, -1.72), 0.146, 0.205, 0.55, 0.04, 0.15, 0.0);
+
   float sd = cTh1.x;
   sd = smin(sd, cTh2.x, 0.022);
   sd = smin(sd, cIx1.x, 0.018);
@@ -317,7 +359,6 @@ void main() {
   sd = smin(sd, wristNarrow.x, 0.070);
   sd = smin(sd, forearm.x, 0.085);
 
-  // Smooth elevation height h in [0..1] (1.0 = touching glass, 0.0 = deep behind frost)
   float h = 0.0;
   h = smax(h, palmBody.y * smoothstep(0.03, -0.02, palmBody.x), 0.05);
   h = smax(h, metaPad.y * smoothstep(0.03, -0.02, metaPad.x), 0.05);
@@ -337,38 +378,30 @@ void main() {
   h = smax(h, cPk1.y * smoothstep(0.02, -0.015, cPk1.x), 0.035);
   h = smax(h, cPk2.y * smoothstep(0.02, -0.015, cPk2.x), 0.035);
 
-  // ---- 4. MODEST PALMAR ARCH RECESSION (z_palmCenter ≈ 0.30..0.36 — NEVER A WHITE DONUT HOLE!) ----
-  vec2 archPos = (p - vec2(0.012, -0.105)) / vec2(0.155, 0.145);
+  // Subtle natural palmar arch recession (seals darker on heavy press — NEVER pale!)
+  vec2 archPos = (p - vec2(0.012, -0.105)) / vec2(0.15, 0.14);
   float archMask = exp(-dot(archPos, archPos) * 1.25);
-  // Modest ~0.16 elevation dip so palm center sits at h ≈ 0.65 (z ≈ 0.35), staying solid dark-grey!
-  h = max(0.0, h - 0.165 * archMask);
+  h = max(0.0, h - mix(0.125, 0.085, m) * archMask);
 
-  // Convert elevation h -> glass-contact depth z(x, y) where 0.0 = touching glass, 1.0 = deep frost
   float forearmDepthRamp = smoothstep(-0.34, -1.58, p.y);
   float zDepth = clamp(max(1.0 - h, mix(0.0, 0.98, forearmDepthRamp)), 0.02, 1.0);
-
-  // SOLID silhouette occupancy across the ENTIRE hand & palm (zero hole!), tapering ONLY along the receding forearm!
   float forearmAlphaFade = smoothstep(-1.68, -0.52, p.y);
   float occ = smoothstep(0.016, -0.012, sd) * forearmAlphaFade;
 
-  // Sharpest contact pads mask (fingertips, thumb pad, thenar & hypothenar heels)
-  float padMask = 0.0;
-  padMask = max(padMask, exp(-dot((p - th2) / 0.068, (p - th2) / 0.068)));
-  padMask = max(padMask, exp(-dot((p - ix2) / 0.056, (p - ix2) / 0.056)));
-  padMask = max(padMask, exp(-dot((p - md2) / 0.058, (p - md2) / 0.058)));
-  padMask = max(padMask, exp(-dot((p - rg2) / 0.054, (p - rg2) / 0.054)));
-  padMask = max(padMask, exp(-dot((p - pk2) / 0.048, (p - pk2) / 0.048)));
-  padMask = max(padMask, exp(-dot((p - vec2(-0.155, -0.205)) / vec2(0.11, 0.14), (p - vec2(-0.155, -0.205)) / vec2(0.11, 0.14))) * 0.78);
-  padMask = max(padMask, exp(-dot((p - vec2(0.188, -0.185)) / vec2(0.09, 0.15), (p - vec2(0.188, -0.185)) / vec2(0.09, 0.15))) * 0.74);
-  float contactPad = clamp(padMask * occ, 0.0, 1.0);
+  // Tight fingertip-only spots (~8-14px) for opt-in condensation
+  float tipMask = 0.0;
+  tipMask = max(tipMask, exp(-dot((p - th2) / 0.044, (p - th2) / 0.044)));
+  tipMask = max(tipMask, exp(-dot((p - ix2) / 0.038, (p - ix2) / 0.038)));
+  tipMask = max(tipMask, exp(-dot((p - md2) / 0.040, (p - md2) / 0.040)));
+  tipMask = max(tipMask, exp(-dot((p - rg2) / 0.038, (p - rg2) / 0.038)));
+  tipMask = max(tipMask, exp(-dot((p - pk2) / 0.034, (p - pk2) / 0.034)));
 
-  fragColor = vec4(zDepth, occ, contactPad, 1.0);
+  fragColor = vec4(zDepth, occ, clamp(tipMask * occ, 0.0, 1.0), 1.0);
 }`;
 
 /**
- * Pass 2: Opt-in Subtle Warm Condensation Imprint FBO (default OFF).
- * Strictly limited to sharpest pressed contact pads (z < 0.14 at high force),
- * capped <= 0.10 final density, and rapidly evaporated (tau ≈ 0.65s) — zero muddy smudge.
+ * Pass 2: Opt-in Fingertip-Only Micro-Condensation FBO (default OFF).
+ * Stamps ONLY tight 8-14px fingertip pads, capped <= 0.095, rapid ~0.58s decay.
  */
 const COND_FRAG = `#version 300 es
 precision highp float;
@@ -384,8 +417,8 @@ uniform vec2 uHandPos;
 uniform float uHandSize;
 uniform float uAngle;
 uniform vec2 uTilt3D;
+uniform vec2 uSquash;
 uniform float uPress;
-uniform float uHertz;
 uniform float uPresence;
 uniform float uDragSpeed;
 
@@ -394,14 +427,14 @@ vec2 toHandUv(vec2 fragPx) {
   d.y = -d.y;
   float c = cos(-uAngle), s = sin(-uAngle);
   d = mat2(c, -s, s, c) * d;
+  d.x /= max(uSquash.x, 0.65);
+  d.y /= max(uSquash.y, 0.65);
   float persp = clamp(1.0 + (d.x * uTilt3D.x + d.y * uTilt3D.y) / max(uHandSize * 2.4, 1.0), 0.78, 1.28);
   d /= persp;
   float scale = mix(0.95, 1.04, clamp(uPress, 0.0, 1.0));
-  // Portrait FBO aspect (384 / 512 = 0.75); shift palm slightly upward so forearm extends cleanly below cursor
   float wPx = uHandSize * scale * 1.48;
   float hPx = wPx * (512.0 / 384.0);
-  vec2 uv = vec2(d.x / wPx, (d.y - hPx * 0.05) / hPx) + 0.5;
-  return uv;
+  return vec2(d.x / wPx, (d.y - hPx * 0.05) / hPx) + 0.5;
 }
 
 void main() {
@@ -411,27 +444,23 @@ void main() {
   }
 
   vec2 texel = 1.0 / max(uResolution * 0.5, vec2(1.0));
-  float prev = texture(uPrevCond, vUv).r * 0.68
+  float prev = texture(uPrevCond, vUv).r * 0.76
     + (texture(uPrevCond, vUv + vec2(texel.x, 0.0)).r
      + texture(uPrevCond, vUv - vec2(texel.x, 0.0)).r
      + texture(uPrevCond, vUv + vec2(0.0, texel.y)).r
-     + texture(uPrevCond, vUv - vec2(0.0, texel.y)).r) * 0.08;
+     + texture(uPrevCond, vUv - vec2(0.0, texel.y)).r) * 0.06;
 
-  // Quantization-safe decay reaches exact 0.0 cleanly for 0% idle CPU
-  float nextCond = max(0.0, prev * uDecay - 0.004);
+  float nextCond = max(0.0, prev * uDecay - 0.005);
 
-  // Stamp ONLY sharpest contact pads (z < 0.14) when firmly pressed & not whipping fast across glass
-  float stillFactor = smoothstep(520.0, 80.0, uDragSpeed);
-  if (uPress > 0.55 && uPresence > 0.1 && stillFactor > 0.05) {
+  // Stamp ONLY tight fingertip pads (tipPad channel B) when pressed steadily
+  float stillFactor = smoothstep(420.0, 60.0, uDragSpeed);
+  if (uPress > 0.58 && uPresence > 0.1 && stillFactor > 0.05) {
     vec2 fragPx = vec2(vUv.x * uResolution.x, (1.0 - vUv.y) * uResolution.y);
     vec2 huv = toHandUv(fragPx);
     if (huv.x > 0.02 && huv.x < 0.98 && huv.y > 0.02 && huv.y < 0.98) {
-      vec3 s = textureLod(uHeightTex, huv, 0.8).rgb;
-      float zDepth = s.r;
-      float occ = s.g;
-      float pad = s.b;
-      float contact = smoothstep(0.16, 0.04, zDepth) * occ * smoothstep(0.18, 0.72, pad);
-      float stamp = contact * smoothstep(0.55, 1.0, uPress) * stillFactor * uPresence * 0.85;
+      vec3 s = textureLod(uHeightTex, huv, 0.4).rgb;
+      float tipPad = s.b;
+      float stamp = smoothstep(0.32, 0.85, tipPad) * smoothstep(0.58, 1.0, uPress) * stillFactor * uPresence * 0.90;
       nextCond = max(nextCond, stamp);
     }
   }
@@ -440,15 +469,13 @@ void main() {
 }`;
 
 /**
- * Pass 3: Unified Per-Pixel Optical Frosted-Glass Scattering Display Shader.
+ * Pass 3: v3 Dual-Zone Optical Etched-Glass Scattering & Tone Display Shader.
  *
- * ZERO palm donut hole & ZERO harsh vector #000 cutout:
- * - Every pixel is produced by a single centered 28-tap Vogel-disc optical scatter integral
- *   over the solid silhouette occupancy (G) modulated strictly by glass-contact depth z(x, y) (R).
- * - Enforces subtle etched-glass minimum diffusion (minBlur >= 1.9px) even at full press.
- * - Fingertips & palm heel hit darkest/sharpest optical focus (~2.0px, density ~0.91),
- *   hollow palm center stays a rich slightly softer dark-grey shadow (~5.5px, density ~0.82),
- *   and the extended forearm dissolves organically into frosted mist.
+ * - Tight Crisp Inner Core (pressBlur ≈ 1.4px) seals fingertips & palm belly into a rich dark
+ *   silhouette so mix-blend-mode: difference text flips to razor-clean crisp white (no muddy grey!).
+ * - Subtle Outer Etched-Glass Penumbra (~18%) preserves physical frosted-glass depth without washing out core.
+ * - FTIR Contact-Rim boost + high-frequency viewport-locked etched-glass micro-grain.
+ * - Optional Tone Grading ('noir' | 'warm-skin' | 'ice') + Mirrored Multi-Touch Second Hand.
  */
 const DISPLAY_FRAG = `#version 300 es
 precision highp float;
@@ -462,9 +489,11 @@ uniform vec2 uHandPos;
 uniform float uHandSize;
 uniform float uAngle;
 uniform vec2 uTilt3D;
+uniform vec2 uSquash;
 uniform float uPress;
 uniform float uHertz;
 uniform float uPresence;
+uniform float uRecede;        // 0..1 interactive element auto-recede softening
 uniform float uIdleBlur;
 uniform float uPressBlur;
 uniform float uIdleOpacity;
@@ -472,7 +501,14 @@ uniform float uPressOpacity;
 uniform float uFrostDepth;
 uniform float uUseCond;
 uniform float uIsDiffMode;
+uniform float uToneMode;      // 0 = noir, 1 = warm-skin, 2 = ice
 uniform vec3 uHandColor;
+
+// Optional mirrored second hand (dual-finger touch)
+uniform vec2 uHand2Pos;
+uniform float uHand2Angle;
+uniform float uHand2Press;
+uniform float uHand2Presence;
 
 float hash21(vec2 p) {
   p = fract(p * vec2(234.34, 435.345));
@@ -480,136 +516,171 @@ float hash21(vec2 p) {
   return fract(p.x * p.y);
 }
 
-vec2 toHandUv(vec2 fragPx, out float perspScale) {
-  vec2 d = fragPx - uHandPos;
+vec2 toHandUv(vec2 fragPx, vec2 pos, float angle, float pressVal, float mirrorX, out float perspScale) {
+  vec2 d = fragPx - pos;
   d.y = -d.y;
-  float c = cos(-uAngle), s = sin(-uAngle);
+  float c = cos(-angle), s = sin(-angle);
   d = mat2(c, -s, s, c) * d;
+  d.x *= mirrorX;
+  d.x /= max(uSquash.x, 0.65);
+  d.y /= max(uSquash.y, 0.65);
   float persp = clamp(1.0 + (d.x * uTilt3D.x + d.y * uTilt3D.y) / max(uHandSize * 2.4, 1.0), 0.78, 1.28);
   perspScale = persp;
   d /= persp;
-  float scale = mix(0.95, 1.04, clamp(uPress, 0.0, 1.0));
+  float scale = mix(0.95, 1.045, clamp(pressVal, 0.0, 1.0));
   float wPx = uHandSize * scale * 1.48;
   float hPx = wPx * (512.0 / 384.0);
-  // Palm sits centered on cursor while extended forearm trails naturally below
   return vec2(d.x / wPx, (d.y - hPx * 0.05) / hPx) + 0.5;
+}
+
+// Evaluates a single hand's optical etched-glass density + contact core prominence: vec2(density, nearContact)
+vec2 evalHand(vec2 fragPx, vec2 pos, float angle, float pressVal, float presenceVal, float mirrorX, float recedeAmt) {
+  if (presenceVal < 0.005) return vec2(0.0);
+
+  float perspScale = 1.0;
+  vec2 huv = toHandUv(fragPx, pos, angle, pressVal, mirrorX, perspScale);
+  if (huv.x <= -0.16 || huv.x >= 1.16 || huv.y <= -0.14 || huv.y >= 1.14) {
+    return vec2(0.0);
+  }
+
+  float pSmooth = smoothstep(0.0, 1.0, clamp(pressVal, 0.0, 1.15));
+  float wPx = uHandSize * mix(0.95, 1.045, clamp(pressVal, 0.0, 1.0)) * 1.48 * perspScale;
+  float hPx = wPx * (512.0 / 384.0);
+  vec2 uvPerPx = vec2(1.0 / max(wPx, 1.0), 1.0 / max(hPx, 1.0));
+
+  // Crisp inner core blur floor (~1.1-1.4px on press) + gentle recede softness over interactive buttons
+  float coreFloorPx = max(uPressBlur, 1.1) + recedeAmt * 5.2;
+  float hoverBlurPx = max(uIdleBlur, 4.5) * uFrostDepth + recedeAmt * 4.5;
+  float maxScatterPx = mix(hoverBlurPx * 1.32, max(coreFloorPx * 2.8, hoverBlurPx * 1.05), pSmooth);
+  vec2 maxRadiusUv = clamp(maxScatterPx * uvPerPx, vec2(0.010), vec2(0.17));
+
+  const int TAPS = 28;
+  const float GOLDEN_ANGLE = 2.39996323;
+  float rotJitter = hash21(floor(gl_FragCoord.xy * 0.5)) * 6.2831853;
+
+  float coreAcc = 0.0;
+  float coreW = 0.0;
+  float penAcc = 0.0;
+  float penW = 0.0;
+  float nearAcc = 0.0;
+
+  for (int i = 0; i < TAPS; i++) {
+    float fi = (float(i) + 0.5) / float(TAPS);
+    float rNorm = sqrt(fi);
+    float theta = float(i) * GOLDEN_ANGLE + rotJitter;
+    vec2 offsetUv = vec2(cos(theta), sin(theta)) * (rNorm * maxRadiusUv);
+    vec2 q = huv + offsetUv;
+
+    float tapLod = clamp(rNorm * mix(2.4, 1.75, pSmooth) * uFrostDepth, 0.0, 3.0);
+    vec3 s = (q.x >= 0.0 && q.x <= 1.0 && q.y >= 0.0 && q.y <= 1.0)
+      ? textureLod(uHeightTex, q, tapLod).rgb
+      : vec3(1.0, 0.0, 0.0);
+
+    float zq = s.r;
+    float oq = s.g;
+
+    // Hover offset keeps silhouette visibly moody; full press seals fingertips & palm tightly
+    float hoverOffset = mix(0.58, 0.0, pSmooth);
+    float dist = clamp(zq + hoverOffset - 0.045 * uHertz, 0.0, 1.25);
+
+    // 1) Tight inner etched core sigma (razor-clean dark silhouette on press)
+    float sigmaCore = coreFloorPx + dist * max(hoverBlurPx - coreFloorPx, 2.0) * 1.08;
+    // 2) Subtle outer etched-glass penumbra (soft optical diffusion ring)
+    float sigmaPen = sigmaCore * 2.15 + 1.4;
+
+    vec2 offsetPx = offsetUv / uvPerPx;
+    float r2Px = dot(offsetPx, offsetPx);
+
+    float gCore = exp(-r2Px / max(2.0 * sigmaCore * sigmaCore, 0.6));
+    float gPen = exp(-r2Px / max(2.0 * sigmaPen * sigmaPen, 2.0));
+
+    // Cohesive rich dark palm on press (0.94..1.00 across palm/fingers, tapering smoothly down forearm)
+    float depthTone = mix(1.0, 0.34, smoothstep(0.24, 1.02, dist));
+
+    coreAcc += oq * gCore * depthTone;
+    coreW += gCore;
+    penAcc += oq * gPen * depthTone;
+    penW += gPen;
+    nearAcc += oq * gCore * smoothstep(0.28, 0.03, dist);
+  }
+
+  float coreVal = coreAcc / max(coreW, 1e-4);
+  float penVal = penAcc / max(penW, 1e-4);
+  float nearContact = nearAcc / max(coreW, 1e-4);
+
+  // Combine 84% tight crisp dark core + 16% subtle outer etched-glass penumbra
+  float combined = mix(coreVal, max(coreVal, penVal * 0.72), 0.18);
+
+  // Subtle FTIR contact-rim crispness right at zero air-gap (dist -> 0)
+  vec3 cSamp = (huv.x >= 0.0 && huv.x <= 1.0 && huv.y >= 0.0 && huv.y <= 1.0)
+    ? textureLod(uHeightTex, huv, 0.35).rgb
+    : vec3(1.0, 0.0, 0.0);
+  float ftirBoost = smoothstep(0.26, 0.04, cSamp.r) * cSamp.g * pSmooth * (1.0 - recedeAmt * 0.8);
+  // Deepen the palm belly cohesively on press so inverted text reads pure crisp white!
+  float sealedCore = mix(combined, smoothstep(0.06, 0.72, combined), pSmooth * 0.55);
+
+  float baseOpacity = mix(uIdleOpacity, uPressOpacity, pSmooth) * mix(1.0, 0.66, recedeAmt);
+  float rawDensity = clamp(sealedCore * baseOpacity + ftirBoost * 0.095, 0.0, 0.97);
+
+  // High-frequency viewport-locked etched-glass micro-grain near contact boundary
+  float edgeBand = smoothstep(0.04, 0.42, rawDensity) * (1.0 - 0.55 * smoothstep(0.88, 0.97, rawDensity));
+  float fineGrain = hash21(floor(gl_FragCoord.xy)) - 0.5;
+  float grainAmp = (0.015 + 0.022 * ftirBoost) * edgeBand;
+
+  float finalD = clamp((rawDensity + fineGrain * grainAmp) * presenceVal, 0.0, 0.97);
+  return vec2(finalD, nearContact * pSmooth * presenceVal);
 }
 
 void main() {
   vec2 fragPx = vec2(vUv.x * uResolution.x, (1.0 - vUv.y) * uResolution.y);
 
-  // Subtle opt-in condensation imprint (strictly capped <= 0.10 — never a muddy smudge)
+  // Primary hand (right)
+  vec2 h1 = evalHand(fragPx, uHandPos, uAngle, uPress, uPresence, 1.0, uRecede);
+  // Optional mirrored secondary touch hand (left) — zero cost early-out when inactive
+  vec2 h2 = evalHand(fragPx, uHand2Pos, uHand2Angle, uHand2Press, uHand2Presence, -1.0, 0.0);
+
+  float handDensity = clamp(max(h1.x, h2.x) + min(h1.x, h2.x) * 0.14, 0.0, 0.97);
+  float nearContact = clamp(max(h1.y, h2.y), 0.0, 1.0);
+
+  // Opt-in tight fingertip-only condensation spots (capped <= 0.095)
   float condVal = uUseCond > 0.5 ? texture(uCondTex, vUv).r : 0.0;
+  float condDensity = clamp(condVal * 0.095, 0.0, 0.095) * smoothstep(0.06, 0.36, condVal);
 
-  float perspScale = 1.0;
-  vec2 huv = toHandUv(fragPx, perspScale);
-  float fineGrain = hash21(floor(gl_FragCoord.xy)) - 0.5;
-
-  float handDensity = 0.0;
-
-  // Tight bounding box with generous blur margin
-  if (uPresence > 0.005 && huv.x > -0.16 && huv.x < 1.16 && huv.y > -0.14 && huv.y < 1.14) {
-    float pSmooth = smoothstep(0.0, 1.0, clamp(uPress, 0.0, 1.15));
-
-    // Convert pixel blur budgets into anisotropic portrait UV radii
-    float wPx = uHandSize * mix(0.95, 1.04, clamp(uPress, 0.0, 1.0)) * 1.48 * perspScale;
-    float hPx = wPx * (512.0 / 384.0);
-    vec2 uvPerPx = vec2(1.0 / max(wPx, 1.0), 1.0 / max(hPx, 1.0));
-
-    // Enforce authentic etched-glass minimum diffusion (~2.0px) even at full press — zero flat vector cutout!
-    float minEtchedBlurPx = max(uPressBlur, 1.9);
-    // Max gather radius adapts smoothly between hover mist and pressed focus
-    float baseHoverBlurPx = max(uIdleBlur, 6.0) * uFrostDepth;
-    float maxScatterPx = mix(baseHoverBlurPx * 1.38, max(minEtchedBlurPx * 2.2, baseHoverBlurPx * 1.15), pSmooth);
-    vec2 maxRadiusUv = clamp(maxScatterPx * uvPerPx, vec2(0.012), vec2(0.18));
-
-    // 28-tap Golden-Angle Vogel Disc centered optical scattering (zero sideways offset shadow!)
-    const int TAPS = 28;
-    const float GOLDEN_ANGLE = 2.39996323;
-    float rotJitter = hash21(floor(gl_FragCoord.xy * 0.5)) * 6.2831853;
-
-    float accumOcc = 0.0;
-    float accumWeight = 0.0;
-    float accumNear = 0.0;
-
-    for (int i = 0; i < TAPS; i++) {
-      float fi = (float(i) + 0.5) / float(TAPS);
-      float rNorm = sqrt(fi);
-      float theta = float(i) * GOLDEN_ANGLE + rotJitter;
-      vec2 dir = vec2(cos(theta), sin(theta));
-      vec2 offsetUv = dir * (rNorm * maxRadiusUv);
-      vec2 q = huv + offsetUv;
-
-      // Gentle mip LOD proportional to ring radius prevents band artifacts in deep mist
-      float tapLod = clamp(rNorm * mix(2.8, 2.2, pSmooth) * uFrostDepth, 0.0, 3.2);
-      vec3 s = (q.x >= 0.0 && q.x <= 1.0 && q.y >= 0.0 && q.y <= 1.0)
-        ? textureLod(uHeightTex, q, tapLod).rgb
-        : vec3(1.0, 0.0, 0.0);
-
-      float zq = s.r;   // 0.02 = fingertip/palm-heel, 0.33 = palm center, 0.35..1.0 = forearm
-      float oq = s.g;   // solid 1.0 across hand & palm, tapering down lower forearm
-
-      // Per-pixel glass separation:
-      //   Hover (pSmooth=0): whole hand sits ~0.62..1.0 behind glass -> soft cohesive frost shadow
-      //   Press (pSmooth=1): fingertips/heel hit dist ≈ 0 -> sigma ≈ minEtchedBlurPx (~2.0px),
-      //                      palm arch sits at dist ≈ 0.28 -> sigma ≈ ~6px (solid rich dark-grey!),
-      //                      forearm ramps dist 0.35..1.0 -> blooms smoothly into frost!
-      float hoverOffset = mix(0.66, 0.0, pSmooth);
-      float dist = clamp(zq + hoverOffset - 0.05 * uHertz, 0.0, 1.25);
-
-      float sigmaPx = minEtchedBlurPx + dist * max(baseHoverBlurPx - minEtchedBlurPx, 2.5) * 1.18;
-      vec2 offsetPx = offsetUv / uvPerPx;
-      float r2Px = dot(offsetPx, offsetPx);
-      float gauss = exp(-r2Px / max(2.0 * sigmaPx * sigmaPx, 1.0));
-
-      // Gentle depth-modulated shadow richness:
-      //   Fingertips/heel (dist=0): 1.00
-      //   Hollow palm arch (dist=0.30): 0.87 (rich dark-grey — ZERO white donut hole!)
-      //   Deep forearm (dist=0.95): 0.34 (fades smoothly into frosted mist)
-      float depthTone = mix(1.0, 0.32, smoothstep(0.06, 1.05, dist));
-
-      accumOcc += oq * gauss * depthTone;
-      accumNear += oq * gauss * smoothstep(0.32, 0.04, dist);
-      accumWeight += gauss;
-    }
-
-    float scattered = accumOcc / max(accumWeight, 1e-4);
-    float nearContact = accumNear / max(accumWeight, 1e-4);
-
-    // Base shadow opacity smoothly transitions hover (0.45) -> pressed (0.91),
-    // with subtle extra optical depth on the closest fingertip & palm-heel contact pads
-    float baseOpacity = mix(uIdleOpacity, uPressOpacity * 0.90, pSmooth);
-    float padEnrich = nearContact * 0.085 * pSmooth * clamp(uHertz, 0.0, 1.15);
-    float rawDensity = clamp(scattered * baseOpacity + padEnrich, 0.0, 0.94);
-
-    // Subtle micro-etched frosted-glass grain (keeps pressed hand feeling behind etched glass, never flat #000)
-    float grainAmp = (0.012 + 0.016 * nearContact) * smoothstep(0.04, 0.35, rawDensity);
-    handDensity = clamp((rawDensity + fineGrain * grainAmp) * uPresence, 0.0, 0.94);
-  }
-
-  // Strictly capped subtle warm condensation imprint (<= 0.095)
-  float condDensity = clamp(condVal * 0.095, 0.0, 0.095) * smoothstep(0.05, 0.35, condVal);
-  float totalDensity = clamp(max(handDensity, condDensity), 0.0, 0.94);
-
+  float totalDensity = clamp(max(handDensity, condDensity), 0.0, 0.97);
   if (totalDensity < 0.002) {
     fragColor = vec4(0.0);
     return;
   }
 
   if (uIsDiffMode > 0.5) {
-    // Premultiplied white ink -> in mix-blend-mode: difference:
-    //   Light frosted glass -> rich sculptural shadowed human hand
-    //   Dark editorial typography -> crisp white inverted text
-    fragColor = vec4(vec3(totalDensity), totalDensity);
+    // Premultiplied ink for mix-blend-mode: difference:
+    //   'noir' (0): pure neutral monochrome charcoal shadow + pure white inverted text
+    //   'warm-skin' (1): subtle 3-5% warm subsurface amber tint on pressed pads
+    //   'ice' (2): subtle 3-5% cool glacial frosted tint
+    vec3 ink = vec3(1.0);
+    if (uToneMode > 0.5 && uToneMode < 1.5) {
+      ink = mix(vec3(0.985, 0.995, 1.0), vec3(0.945, 0.982, 1.0), nearContact);
+    } else if (uToneMode >= 1.5) {
+      ink = mix(vec3(1.0, 0.992, 0.975), vec3(1.0, 0.982, 0.942), clamp(0.35 + nearContact * 0.65, 0.0, 1.0));
+    }
+    fragColor = vec4(ink * totalDensity, totalDensity);
   } else {
-    fragColor = vec4(uHandColor * totalDensity, totalDensity);
+    vec3 col = uHandColor;
+    if (uToneMode > 0.5 && uToneMode < 1.5) {
+      col = mix(col, vec3(0.11, 0.065, 0.05), nearContact * 0.7);
+    } else if (uToneMode >= 1.5) {
+      col = mix(col, vec3(0.04, 0.085, 0.14), clamp(0.4 + nearContact * 0.4, 0.0, 1.0));
+    }
+    fragColor = vec4(col * totalDensity, totalDensity);
   }
 }`;
 
 interface WebGLFrostedRenderer {
     resize(cssWidth: number, cssHeight: number): void;
-    loadCustomImage(url: string, isDepthMap: boolean): void;
-    clearCustomImage(): void;
+    loadPrimaryImage(url: string, isDepthMap: boolean): void;
+    loadRelaxedImage(url: string): void;
+    clearPrimaryImage(): void;
+    clearRelaxedImage(): void;
     markHeightDirty(): void;
     clearCondensation(): void;
     render(params: {
@@ -619,11 +690,15 @@ interface WebGLFrostedRenderer {
         angleRad: number;
         tiltX: number;
         tiltY: number;
+        squashX: number;
+        squashY: number;
         shearX: number;
         shearY: number;
         press: number;
+        morph: number;
         hertz: number;
         presence: number;
+        recede: number;
         dragSpeed: number;
         idleBlur: number;
         pressBlur: number;
@@ -634,8 +709,14 @@ interface WebGLFrostedRenderer {
         condDecay: number;
         clearCond: boolean;
         isDiffMode: boolean;
+        toneIdx: number;
         handRgb: [number, number, number];
         needsHeightBake: boolean;
+        hand2X: number;
+        hand2Y: number;
+        hand2AngleRad: number;
+        hand2Press: number;
+        hand2Presence: number;
     }): void;
     destroy(): void;
 }
@@ -753,25 +834,18 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
 
     const dummyTex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, dummyTex);
-    gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.RGBA,
-        1,
-        1,
-        0,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        new Uint8Array([0, 0, 0, 0])
-    );
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.bindTexture(gl.TEXTURE_2D, null);
 
     let customTex: WebGLTexture | null = null;
-    let customMode = 0; // 0 = built-in slender SDF, 1 = depthMapSrc, 2 = silhouetteSrc
+    let relaxedTex: WebGLTexture | null = null;
+    let customMode = 0; // 0 = built-in SDF, 1 = depthMapSrc, 2 = silhouetteSrc
+    let hasRelaxed = false;
     let customAspect = 0.75;
-    let currentLoadToken = 0;
+    let primaryLoadToken = 0;
+    let relaxedLoadToken = 0;
 
     let cssW = 320;
     let cssH = 320;
@@ -786,9 +860,12 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
     const uH = {
         hertz: gl.getUniformLocation(progHeight, 'uHertz'),
         press: gl.getUniformLocation(progHeight, 'uPress'),
+        morph: gl.getUniformLocation(progHeight, 'uMorph'),
         shear: gl.getUniformLocation(progHeight, 'uShear'),
         customTex: gl.getUniformLocation(progHeight, 'uCustomTex'),
+        relaxedTex: gl.getUniformLocation(progHeight, 'uRelaxedTex'),
         customMode: gl.getUniformLocation(progHeight, 'uCustomMode'),
+        hasRelaxed: gl.getUniformLocation(progHeight, 'uHasRelaxed'),
         customAspect: gl.getUniformLocation(progHeight, 'uCustomAspect'),
     };
     const uC = {
@@ -801,8 +878,8 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
         handSize: gl.getUniformLocation(progCond, 'uHandSize'),
         angle: gl.getUniformLocation(progCond, 'uAngle'),
         tilt3D: gl.getUniformLocation(progCond, 'uTilt3D'),
+        squash: gl.getUniformLocation(progCond, 'uSquash'),
         press: gl.getUniformLocation(progCond, 'uPress'),
-        hertz: gl.getUniformLocation(progCond, 'uHertz'),
         presence: gl.getUniformLocation(progCond, 'uPresence'),
         dragSpeed: gl.getUniformLocation(progCond, 'uDragSpeed'),
     };
@@ -814,9 +891,11 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
         handSize: gl.getUniformLocation(progDisplay, 'uHandSize'),
         angle: gl.getUniformLocation(progDisplay, 'uAngle'),
         tilt3D: gl.getUniformLocation(progDisplay, 'uTilt3D'),
+        squash: gl.getUniformLocation(progDisplay, 'uSquash'),
         press: gl.getUniformLocation(progDisplay, 'uPress'),
         hertz: gl.getUniformLocation(progDisplay, 'uHertz'),
         presence: gl.getUniformLocation(progDisplay, 'uPresence'),
+        recede: gl.getUniformLocation(progDisplay, 'uRecede'),
         idleBlur: gl.getUniformLocation(progDisplay, 'uIdleBlur'),
         pressBlur: gl.getUniformLocation(progDisplay, 'uPressBlur'),
         idleOpacity: gl.getUniformLocation(progDisplay, 'uIdleOpacity'),
@@ -824,7 +903,12 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
         frostDepth: gl.getUniformLocation(progDisplay, 'uFrostDepth'),
         useCond: gl.getUniformLocation(progDisplay, 'uUseCond'),
         isDiffMode: gl.getUniformLocation(progDisplay, 'uIsDiffMode'),
+        toneMode: gl.getUniformLocation(progDisplay, 'uToneMode'),
         handColor: gl.getUniformLocation(progDisplay, 'uHandColor'),
+        hand2Pos: gl.getUniformLocation(progDisplay, 'uHand2Pos'),
+        hand2Angle: gl.getUniformLocation(progDisplay, 'uHand2Angle'),
+        hand2Press: gl.getUniformLocation(progDisplay, 'uHand2Press'),
+        hand2Presence: gl.getUniformLocation(progDisplay, 'uHand2Presence'),
     };
 
     const onContextLost = (e: Event) => {
@@ -851,6 +935,16 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
             gl.clear(gl.COLOR_BUFFER_BIT);
         }
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    };
+
+    const uploadImgToTex = (tex: WebGLTexture, img: HTMLImageElement) => {
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.bindTexture(gl.TEXTURE_2D, null);
     };
 
     clearCondFbos();
@@ -886,23 +980,16 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
             }
         },
 
-        loadCustomImage(url: string, isDepthMap: boolean) {
-            const token = ++currentLoadToken;
+        loadPrimaryImage(url: string, isDepthMap: boolean) {
+            const token = ++primaryLoadToken;
             const img = new Image();
             img.crossOrigin = 'anonymous';
+            img.decoding = 'async';
             img.onload = () => {
-                if (token !== currentLoadToken || contextLost) return;
-                if (!customTex) {
-                    customTex = gl.createTexture();
-                }
+                if (token !== primaryLoadToken || contextLost) return;
+                if (!customTex) customTex = gl.createTexture();
                 if (!customTex) return;
-                gl.bindTexture(gl.TEXTURE_2D, customTex);
-                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-                gl.bindTexture(gl.TEXTURE_2D, null);
+                uploadImgToTex(customTex, img);
                 customAspect =
                     img.naturalWidth > 0 && img.naturalHeight > 0
                         ? img.naturalWidth / img.naturalHeight
@@ -912,7 +999,7 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
                 onAssetReady();
             };
             img.onerror = () => {
-                if (token !== currentLoadToken) return;
+                if (token !== primaryLoadToken) return;
                 customMode = 0;
                 heightDirty = true;
                 onAssetReady();
@@ -920,9 +1007,38 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
             img.src = url;
         },
 
-        clearCustomImage() {
-            currentLoadToken++;
+        loadRelaxedImage(url: string) {
+            const token = ++relaxedLoadToken;
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.decoding = 'async';
+            img.onload = () => {
+                if (token !== relaxedLoadToken || contextLost) return;
+                if (!relaxedTex) relaxedTex = gl.createTexture();
+                if (!relaxedTex) return;
+                uploadImgToTex(relaxedTex, img);
+                hasRelaxed = true;
+                heightDirty = true;
+                onAssetReady();
+            };
+            img.onerror = () => {
+                if (token !== relaxedLoadToken) return;
+                hasRelaxed = false;
+                heightDirty = true;
+                onAssetReady();
+            };
+            img.src = url;
+        },
+
+        clearPrimaryImage() {
+            primaryLoadToken++;
             customMode = 0;
+            heightDirty = true;
+        },
+
+        clearRelaxedImage() {
+            relaxedLoadToken++;
+            hasRelaxed = false;
             heightDirty = true;
         },
 
@@ -947,11 +1063,16 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
                 gl.useProgram(progHeight);
                 gl.uniform1f(uH.hertz, p.hertz);
                 gl.uniform1f(uH.press, p.press);
+                gl.uniform1f(uH.morph, p.morph);
                 gl.uniform2f(uH.shear, p.shearX, p.shearY);
                 gl.activeTexture(gl.TEXTURE0);
                 gl.bindTexture(gl.TEXTURE_2D, customMode > 0 && customTex ? customTex : dummyTex);
                 gl.uniform1i(uH.customTex, 0);
+                gl.activeTexture(gl.TEXTURE1);
+                gl.bindTexture(gl.TEXTURE_2D, hasRelaxed && relaxedTex ? relaxedTex : dummyTex);
+                gl.uniform1i(uH.relaxedTex, 1);
                 gl.uniform1f(uH.customMode, customMode);
+                gl.uniform1f(uH.hasRelaxed, hasRelaxed ? 1.0 : 0.0);
                 gl.uniform2f(uH.customAspect, customAspect, 1.0);
                 gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -959,7 +1080,7 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
                 gl.generateMipmap(gl.TEXTURE_2D);
             }
 
-            // PASS 2: Opt-in subtle contact-pad condensation feedback FBO
+            // PASS 2: Opt-in tight fingertip-only condensation feedback FBO
             let activeCondTex: WebGLTexture | null = dummyTex;
             if (p.useCondensation && condA && condB) {
                 const readFbo = condPing === 0 ? condA : condB;
@@ -980,8 +1101,8 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
                 gl.uniform1f(uC.handSize, p.handSize);
                 gl.uniform1f(uC.angle, p.angleRad);
                 gl.uniform2f(uC.tilt3D, p.tiltX, p.tiltY);
+                gl.uniform2f(uC.squash, p.squashX, p.squashY);
                 gl.uniform1f(uC.press, p.press);
-                gl.uniform1f(uC.hertz, p.hertz);
                 gl.uniform1f(uC.presence, p.presence);
                 gl.uniform1f(uC.dragSpeed, p.dragSpeed);
                 gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -990,7 +1111,7 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
                 activeCondTex = writeFbo.tex;
             }
 
-            // PASS 3: Unified per-pixel optical frosted-glass scattering display
+            // PASS 3: Dual-zone crisp dark core + etched penumbra + tone + multi-touch display
             gl.bindFramebuffer(gl.FRAMEBUFFER, null);
             gl.viewport(0, 0, canvas.width, canvas.height);
             gl.clearColor(0, 0, 0, 0);
@@ -1008,9 +1129,11 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
             gl.uniform1f(uD.handSize, p.handSize);
             gl.uniform1f(uD.angle, p.angleRad);
             gl.uniform2f(uD.tilt3D, p.tiltX, p.tiltY);
+            gl.uniform2f(uD.squash, p.squashX, p.squashY);
             gl.uniform1f(uD.press, p.press);
             gl.uniform1f(uD.hertz, p.hertz);
             gl.uniform1f(uD.presence, p.presence);
+            gl.uniform1f(uD.recede, p.recede);
             gl.uniform1f(uD.idleBlur, p.idleBlur);
             gl.uniform1f(uD.pressBlur, p.pressBlur);
             gl.uniform1f(uD.idleOpacity, p.idleOpacity);
@@ -1018,14 +1141,20 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
             gl.uniform1f(uD.frostDepth, p.frostDepth);
             gl.uniform1f(uD.useCond, p.useCondensation ? 1.0 : 0.0);
             gl.uniform1f(uD.isDiffMode, p.isDiffMode ? 1.0 : 0.0);
+            gl.uniform1f(uD.toneMode, p.toneIdx);
             gl.uniform3f(uD.handColor, p.handRgb[0], p.handRgb[1], p.handRgb[2]);
+            gl.uniform2f(uD.hand2Pos, p.hand2X, p.hand2Y);
+            gl.uniform1f(uD.hand2Angle, p.hand2AngleRad);
+            gl.uniform1f(uD.hand2Press, p.hand2Press);
+            gl.uniform1f(uD.hand2Presence, p.hand2Presence);
 
             gl.drawArrays(gl.TRIANGLES, 0, 3);
             gl.bindVertexArray(null);
         },
 
         destroy() {
-            currentLoadToken++;
+            primaryLoadToken++;
+            relaxedLoadToken++;
             canvas.removeEventListener('webglcontextlost', onContextLost);
             canvas.removeEventListener('webglcontextrestored', onContextRestored);
             if (!contextLost) {
@@ -1041,6 +1170,7 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
                 }
                 if (dummyTex) gl.deleteTexture(dummyTex);
                 if (customTex) gl.deleteTexture(customTex);
+                if (relaxedTex) gl.deleteTexture(relaxedTex);
                 gl.deleteVertexArray(vao);
                 gl.deleteProgram(progHeight);
                 gl.deleteProgram(progCond);
@@ -1067,8 +1197,10 @@ function createCanvas2DFallback(canvas: HTMLCanvasElement): WebGLFrostedRenderer
             canvas.height = Math.round(cssH * dpr);
             ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         },
-        loadCustomImage() {},
-        clearCustomImage() {},
+        loadPrimaryImage() {},
+        loadRelaxedImage() {},
+        clearPrimaryImage() {},
+        clearRelaxedImage() {},
         markHeightDirty() {},
         clearCondensation() {},
         render(p) {
@@ -1077,13 +1209,13 @@ function createCanvas2DFallback(canvas: HTMLCanvasElement): WebGLFrostedRenderer
             const fill = p.isDiffMode
                 ? '#ffffff'
                 : `rgb(${Math.round(p.handRgb[0] * 255)},${Math.round(p.handRgb[1] * 255)},${Math.round(p.handRgb[2] * 255)})`;
-            const blurPx = lerp(p.idleBlur, Math.max(p.pressBlur, 2.0), clamp(p.press, 0, 1));
-            const alpha = lerp(p.idleOpacity, p.pressOpacity * 0.9, clamp(p.press, 0, 1)) * p.presence;
+            const blurPx = lerp(p.idleBlur, Math.max(p.pressBlur, 1.2), clamp(p.press, 0, 1));
+            const alpha = lerp(p.idleOpacity, p.pressOpacity, clamp(p.press, 0, 1)) * p.presence * (1 - p.recede * 0.34);
             ctx.save();
             ctx.translate(p.handX, p.handY);
             ctx.rotate(p.angleRad);
-            const s = (p.handSize / 230) * lerp(0.95, 1.04, clamp(p.press, 0, 1));
-            ctx.scale(s, s);
+            const s = (p.handSize / 230) * lerp(0.95, 1.045, clamp(p.press, 0, 1));
+            ctx.scale(s * p.squashX, s * p.squashY);
             ctx.globalAlpha = clamp(alpha, 0, 1);
             ctx.filter = blurPx > 0.5 ? `blur(${blurPx.toFixed(1)}px)` : 'none';
             const grad = ctx.createLinearGradient(0, -110, 0, 210);
@@ -1113,7 +1245,7 @@ function createCanvas2DFallback(canvas: HTMLCanvasElement): WebGLFrostedRenderer
 }
 
 // ============================================================================
-// FluxFX Plugin Export: frosted-hand
+// FluxFX Plugin Export: frosted-hand (v3)
 // ============================================================================
 
 export const frostedHandEffect: FXPlugin = {
@@ -1122,18 +1254,26 @@ export const frostedHandEffect: FXPlugin = {
         const pageMode = isPageContainer(el);
 
         let size = typeof options.size === 'number' && options.size > 20 ? options.size : 230;
-        let idleBlur = typeof options.idleBlur === 'number' ? Math.max(0, options.idleBlur) : 16;
-        let pressBlur = typeof options.pressBlur === 'number' ? Math.max(0, options.pressBlur) : 2.1;
-        let idleOpacity = typeof options.idleOpacity === 'number' ? clamp(options.idleOpacity, 0, 1) : 0.46;
-        let pressOpacity = typeof options.pressOpacity === 'number' ? clamp(options.pressOpacity, 0, 1) : 0.94;
+        let idleBlur = typeof options.idleBlur === 'number' ? Math.max(0, options.idleBlur) : 11.5;
+        let pressBlur = typeof options.pressBlur === 'number' ? Math.max(0, options.pressBlur) : 1.4;
+        let idleOpacity = typeof options.idleOpacity === 'number' ? clamp(options.idleOpacity, 0, 1) : 0.6;
+        let pressOpacity = typeof options.pressOpacity === 'number' ? clamp(options.pressOpacity, 0, 1) : 0.96;
         let stiffness = typeof options.stiffness === 'number' && options.stiffness > 1 ? options.stiffness : 140;
         let damping = typeof options.damping === 'number' && options.damping > 0.5 ? options.damping : 18;
-        let maxTilt = typeof options.tilt === 'number' ? clamp(options.tilt, 0, 45) : 16;
+        let maxSwingDeg =
+            typeof options.swingAngle === 'number'
+                ? clamp(options.swingAngle, 0, 42)
+                : typeof options.tilt === 'number'
+                    ? clamp(options.tilt, 0, 42)
+                    : 28;
         let blendMode: FrostedHandBlendMode = normalizeBlendMode(options.blendMode);
+        let tone: FrostedHandTone = normalizeTone(options.tone);
         let grabScroll = options.grabScroll !== false;
         let frostedOverlay = options.frostedOverlay !== false;
         let hideCursor = options.hideCursor === true;
         let depthMapSrc = typeof options.depthMapSrc === 'string' ? options.depthMapSrc.trim() : '';
+        let relaxedDepthMapSrc =
+            typeof options.relaxedDepthMapSrc === 'string' ? options.relaxedDepthMapSrc.trim() : '';
         let silhouetteSrc = typeof options.silhouetteSrc === 'string' ? options.silhouetteSrc.trim() : '';
         let handColor =
             typeof options.handColor === 'string' && options.handColor.trim()
@@ -1143,11 +1283,11 @@ export const frostedHandEffect: FXPlugin = {
         let showWhenIdle = options.showWhenIdle !== false;
         let pressForce = typeof options.pressForce === 'number' ? clamp(options.pressForce, 0.3, 1.8) : 1.0;
         let frostDepth = typeof options.frostDepth === 'number' ? clamp(options.frostDepth, 0.3, 2.0) : 1.0;
-        // Default condensation to false (opt-in micro-imprint only, zero muddy blotches!)
         let condensation = options.condensation === true;
         let condensationDecay =
-            typeof options.condensationDecay === 'number' ? clamp(options.condensationDecay, 0.25, 2.5) : 0.65;
+            typeof options.condensationDecay === 'number' ? clamp(options.condensationDecay, 0.25, 2.0) : 0.58;
         let dragShear = typeof options.dragShear === 'number' ? clamp(options.dragShear, 0, 2.0) : 1.0;
+        let multiTouch = options.multiTouch !== false;
         const respectReducedMotion = options.respectReducedMotion ?? true;
 
         const reducedMotionQuery =
@@ -1166,7 +1306,6 @@ export const frostedHandEffect: FXPlugin = {
             el.style.position = 'relative';
         }
 
-        // Subtle satin frosted-glass texture overlay (no offset shadow!)
         const sheenEl = document.createElement('div');
         sheenEl.className = 'fx-frosted-hand-sheen';
         sheenEl.setAttribute('aria-hidden', 'true');
@@ -1177,13 +1316,12 @@ export const frostedHandEffect: FXPlugin = {
             'pointer-events:none;',
             'overflow:hidden;',
             'border-radius:inherit;',
-            `background-image:linear-gradient(145deg,rgba(255,255,255,0.18) 0%,rgba(255,255,255,0.02) 48%,rgba(255,255,255,0.10) 100%),${FROSTED_NOISE_BG};`,
+            `background-image:linear-gradient(145deg,rgba(255,255,255,0.16) 0%,rgba(255,255,255,0.02) 48%,rgba(255,255,255,0.09) 100%),${FROSTED_NOISE_BG};`,
             'background-size:100% 100%, 128px 128px;',
-            'opacity:0.32;',
+            'opacity:0.30;',
             'mix-blend-mode:soft-light;',
         ].join('');
 
-        // Blending stage root (mix-blend-mode lives directly on the stacking-context root)
         const stageEl = document.createElement('div');
         stageEl.className = 'fx-frosted-hand-stage';
         stageEl.setAttribute('aria-hidden', 'true');
@@ -1221,12 +1359,14 @@ export const frostedHandEffect: FXPlugin = {
             createWebGLRenderer(canvas, wakeLoop) ?? createCanvas2DFallback(canvas);
 
         if (depthMapSrc) {
-            renderer?.loadCustomImage(depthMapSrc, true);
+            renderer?.loadPrimaryImage(depthMapSrc, true);
         } else if (silhouetteSrc) {
-            renderer?.loadCustomImage(silhouetteSrc, false);
+            renderer?.loadPrimaryImage(silhouetteSrc, false);
+        }
+        if (relaxedDepthMapSrc) {
+            renderer?.loadRelaxedImage(relaxedDepthMapSrc);
         }
 
-        // Progressive LCP-zero-impact reveal after initial SSR paint
         let mountRevealRaf = 0;
         if (typeof requestAnimationFrame === 'function') {
             mountRevealRaf = requestAnimationFrame(() => {
@@ -1277,7 +1417,7 @@ export const frostedHandEffect: FXPlugin = {
         syncScrollLayerOffset();
 
         const restX = () => boxWidth * 0.56;
-        const restY = () => boxHeight * 0.54;
+        const restY = () => boxHeight * 0.52;
 
         let curX = restX();
         let curY = restY();
@@ -1286,10 +1426,25 @@ export const frostedHandEffect: FXPlugin = {
         let vx = 0;
         let vy = 0;
 
-        let curTiltDeg = 0;
+        // Virtual Elbow-Anchored Inverse Kinematics state (±28° arm swing)
+        let elbowPivotX = boxWidth * 0.5;
+        let curAngleDeg = 0;
+        let angleVel = 0;
         let tiltX = 0;
         let tiltY = 0;
 
+        // Boundary micro-squash spring (when dragging hits top/bottom scroll stop)
+        let boundarySquash = 0;
+        let boundarySquashVel = 0;
+        let targetBoundarySquash = 0;
+
+        // Interactive element auto-recede state (keeps buttons/links crystal clear!)
+        let recede = 0;
+        let targetRecede = 0;
+        let dodgeOffsetX = 0;
+        let targetDodgeX = 0;
+
+        // Stick-slip drag shear
         let shearX = 0;
         let shearY = 0;
         let shearVx = 0;
@@ -1298,10 +1453,12 @@ export const frostedHandEffect: FXPlugin = {
         let targetShearY = 0;
         let dragSpeed = 0;
 
+        // Press & dual depth-map pose morphing state
         let press = 0;
         let pressVel = 0;
         let targetPress = 0;
         let holdPressure = 0;
+        let prevBakedMorph = -1;
         let prevBakedHertz = -1;
         let prevBakedShearX = 0;
         let prevBakedShearY = 0;
@@ -1312,6 +1469,7 @@ export const frostedHandEffect: FXPlugin = {
 
         let condensationEnergy = 0;
 
+        // Grab-to-scroll state
         let isPressed = false;
         let isGrabbing = false;
         let activePointerId: number | null = null;
@@ -1322,7 +1480,32 @@ export const frostedHandEffect: FXPlugin = {
         let dragMoved = false;
         let scrollVel = 0;
 
+        // Optional dual-hand multi-touch secondary hand (mirrored left hand, capped at 2 total)
+        let secondPointerId: number | null = null;
+        let h2X = boxWidth * 0.35;
+        let h2Y = boxHeight * 0.52;
+        let h2TargetX = h2X;
+        let h2TargetY = h2Y;
+        let h2Vx = 0;
+        let h2Vy = 0;
+        let h2AngleDeg = 0;
+        let h2Press = 0;
+        let h2TargetPress = 0;
+        let h2Presence = 0;
+        let h2TargetPresence = 0;
+
         let accumulator = 0;
+
+        const publishTelemetry = () => {
+            (el as unknown as Record<string, unknown>).__fluxFrostedHand = {
+                angleDeg: Number(curAngleDeg.toFixed(2)),
+                press: Number(press.toFixed(3)),
+                recede: Number(recede.toFixed(3)),
+                presence: Number(presence.toFixed(3)),
+                boundarySquash: Number(boundarySquash.toFixed(3)),
+                secondHandPresence: Number(h2Presence.toFixed(3)),
+            };
+        };
 
         const applyInteractionStyles = () => {
             if (grabScroll) {
@@ -1366,15 +1549,21 @@ export const frostedHandEffect: FXPlugin = {
 
         const renderFrame = (frameDt: number, clearCond = false) => {
             if (!renderer) return;
-            const rawForce = clamp((press * 0.85 + holdPressure * 0.25) * pressForce, 0, 1.35);
+            // Cap effective press cleanly when auto-receded over interactive buttons/links
+            const uncappedForce = clamp((press * 0.85 + holdPressure * 0.25) * pressForce, 0, 1.35);
+            const recedeCap = lerp(1.35, 0.28, recede);
+            const rawForce = Math.min(uncappedForce, recedeCap);
+            const morph = clamp(rawForce, 0, 1);
             const hertz = rawForce > 0.0001 ? Math.pow(rawForce, 1 / 3) : 0;
 
             const needsHeightBake =
+                Math.abs(morph - prevBakedMorph) > 0.004 ||
                 Math.abs(hertz - prevBakedHertz) > 0.004 ||
                 Math.abs(shearX - prevBakedShearX) > 0.004 ||
                 Math.abs(shearY - prevBakedShearY) > 0.004;
 
             if (needsHeightBake) {
+                prevBakedMorph = morph;
                 prevBakedHertz = hertz;
                 prevBakedShearX = shearX;
                 prevBakedShearY = shearY;
@@ -1382,19 +1571,25 @@ export const frostedHandEffect: FXPlugin = {
 
             const condActive = condensation && !isReducedMotion;
             const condDecay = condActive ? Math.exp(-frameDt / condensationDecay) : 0;
+            const sqY = isReducedMotion ? 1 : 1 - boundarySquash;
+            const sqX = isReducedMotion ? 1 : 1 + boundarySquash * 0.65;
 
             renderer.render({
-                handX: curX,
+                handX: curX + dodgeOffsetX,
                 handY: curY,
                 handSize: size,
-                angleRad: isReducedMotion ? 0 : (curTiltDeg * Math.PI) / 180,
+                angleRad: isReducedMotion ? 0 : (curAngleDeg * Math.PI) / 180,
                 tiltX: isReducedMotion ? 0 : tiltX,
                 tiltY: isReducedMotion ? 0 : tiltY,
+                squashX: sqX,
+                squashY: sqY,
                 shearX: isReducedMotion ? 0 : shearX,
                 shearY: isReducedMotion ? 0 : shearY,
                 press: rawForce,
+                morph,
                 hertz,
                 presence,
+                recede,
                 dragSpeed,
                 idleBlur: isReducedMotion ? idleBlur * 0.65 : idleBlur,
                 pressBlur,
@@ -1405,9 +1600,16 @@ export const frostedHandEffect: FXPlugin = {
                 condDecay,
                 clearCond,
                 isDiffMode: isDifferenceBlend(blendMode),
+                toneIdx: toneToIndex(tone),
                 handRgb,
                 needsHeightBake,
+                hand2X: h2X,
+                hand2Y: h2Y,
+                hand2AngleRad: isReducedMotion ? 0 : (h2AngleDeg * Math.PI) / 180,
+                hand2Press: h2Press,
+                hand2Presence: h2Presence,
             });
+            publishTelemetry();
         };
 
         renderFrame(0.016, true);
@@ -1424,21 +1626,47 @@ export const frostedHandEffect: FXPlugin = {
             }
         };
 
+        const updateInteractiveRecede = (target: EventTarget | null, clientX: number) => {
+            const hit = findInteractiveTarget(target, el);
+            if (hit && !isGrabbing) {
+                targetRecede = 1;
+                const hr = hit.getBoundingClientRect();
+                const hitCx = hr.left + hr.width * 0.5;
+                // Gently step aside horizontally away from the button center
+                targetDodgeX = clientX >= hitCx ? 22 : -22;
+            } else {
+                targetRecede = 0;
+                targetDodgeX = 0;
+            }
+        };
+
         const onPointerEnter = (e: PointerEvent) => {
             rectDirty = true;
             measureBox();
             pointerInside = true;
             targetPresence = 1;
             updatePointerTarget(e.clientX, e.clientY);
+            updateInteractiveRecede(e.target, e.clientX);
             applyInteractionStyles();
             wakeLoop();
         };
 
         const onPointerMove = (e: PointerEvent) => {
             if (isPaused) return;
+
+            // Secondary mirrored touch hand tracking
+            if (multiTouch && e.pointerType === 'touch' && secondPointerId === e.pointerId) {
+                if (rectDirty) measureBox();
+                h2TargetX = clamp(e.clientX - boxLeft, -size * 0.35, boxWidth + size * 0.35);
+                h2TargetY = clamp(e.clientY - boxTop, -size * 0.35, boxHeight + size * 0.35);
+                wakeLoop();
+                return;
+            }
+
             pointerInside = true;
             targetPresence = 1;
             updatePointerTarget(e.clientX, e.clientY);
+            updateInteractiveRecede(e.target, e.clientX);
 
             if (isGrabbing && activePointerId === e.pointerId) {
                 if (e.pointerType !== 'touch' && e.cancelable) {
@@ -1464,9 +1692,16 @@ export const frostedHandEffect: FXPlugin = {
                 targetShearY = clamp(dragVelY * 0.00055 * dragShear, -0.55, 0.55);
 
                 if (dragMoved && Math.abs(dy) > 0 && e.pointerType !== 'touch') {
-                    scrollTargetBy(-dy);
-                    const instantVel = (-dy / dtMs) * 1000;
-                    scrollVel = isReducedMotion ? 0 : scrollVel * 0.55 + instantVel * 0.45;
+                    const scrolled = scrollTargetBy(-dy);
+                    if (scrolled) {
+                        const instantVel = (-dy / dtMs) * 1000;
+                        scrollVel = isReducedMotion ? 0 : scrollVel * 0.55 + instantVel * 0.45;
+                        targetBoundarySquash = 0;
+                    } else {
+                        // Hit top or bottom scroll boundary -> tactile damped micro-squash!
+                        targetBoundarySquash = clamp(Math.abs(dy) * 0.0038 + 0.032, 0.02, 0.075);
+                        scrollVel = 0;
+                    }
                 }
                 lastDragX = e.clientX;
                 lastDragY = e.clientY;
@@ -1482,16 +1717,38 @@ export const frostedHandEffect: FXPlugin = {
 
             rectDirty = true;
             measureBox();
+
+            // Spawn mirrored second hand on dual-finger touch (capped cleanly at 2 hands)
+            if (
+                multiTouch &&
+                e.pointerType === 'touch' &&
+                activePointerId !== null &&
+                activePointerId !== e.pointerId &&
+                secondPointerId === null
+            ) {
+                secondPointerId = e.pointerId;
+                h2TargetX = clamp(e.clientX - boxLeft, -size * 0.35, boxWidth + size * 0.35);
+                h2TargetY = clamp(e.clientY - boxTop, -size * 0.35, boxHeight + size * 0.35);
+                h2X = h2TargetX;
+                h2Y = h2TargetY;
+                h2TargetPress = 1;
+                h2TargetPresence = 1;
+                wakeLoop();
+                return;
+            }
+
             pointerInside = true;
             targetPresence = 1;
             updatePointerTarget(e.clientX, e.clientY);
 
-            const interactiveHit = isInteractiveTarget(e.target, el);
+            const interactiveHit = findInteractiveTarget(e.target, el);
+            updateInteractiveRecede(e.target, e.clientX);
 
             isPressed = true;
-            targetPress = 1;
+            targetPress = interactiveHit ? 0.28 : 1;
             scrollVel = 0;
             dragSpeed = 0;
+            targetBoundarySquash = 0;
 
             const canGrab = grabScroll && !interactiveHit;
             if (canGrab) {
@@ -1522,6 +1779,14 @@ export const frostedHandEffect: FXPlugin = {
         };
 
         const releasePointer = (e?: PointerEvent) => {
+            if (e && secondPointerId !== null && e.pointerId === secondPointerId) {
+                secondPointerId = null;
+                h2TargetPress = 0;
+                h2TargetPresence = 0;
+                wakeLoop();
+                return;
+            }
+
             if (!isPressed && !isGrabbing) return;
             if (e && activePointerId !== null && e.pointerId !== activePointerId) return;
 
@@ -1529,6 +1794,7 @@ export const frostedHandEffect: FXPlugin = {
             targetPress = 0;
             targetShearX = 0;
             targetShearY = 0;
+            targetBoundarySquash = 0;
             dragSpeed = 0;
 
             if (isGrabbing && activePointerId !== null) {
@@ -1554,21 +1820,25 @@ export const frostedHandEffect: FXPlugin = {
 
         const onSelectStart = (e: Event) => {
             if (!grabScroll) return;
-            if (!isInteractiveTarget(e.target, el)) {
+            if (!findInteractiveTarget(e.target, el)) {
                 e.preventDefault();
             }
         };
 
         const onPointerLeave = () => {
             pointerInside = false;
+            targetRecede = 0;
+            targetDodgeX = 0;
             if (!isGrabbing) {
                 isPressed = false;
                 targetPress = 0;
                 targetShearX = 0;
                 targetShearY = 0;
+                targetBoundarySquash = 0;
                 dragSpeed = 0;
                 if (showWhenIdle) {
-                    targetPresence = 0.88;
+                    // Stay clearly visible & inviting behind frosted glass after lift/leave
+                    targetPresence = 0.92;
                     targetX = restX();
                     targetY = restY();
                 } else {
@@ -1613,13 +1883,16 @@ export const frostedHandEffect: FXPlugin = {
                 curY = targetY;
                 vx = 0;
                 vy = 0;
-                curTiltDeg = 0;
+                curAngleDeg = 0;
+                angleVel = 0;
                 tiltX = 0;
                 tiltY = 0;
                 shearX = 0;
                 shearY = 0;
                 shearVx = 0;
                 shearVy = 0;
+                boundarySquash = 0;
+                boundarySquashVel = 0;
                 scrollVel = 0;
                 condensationEnergy = 0;
                 renderer?.clearCondensation();
@@ -1666,11 +1939,15 @@ export const frostedHandEffect: FXPlugin = {
                     curY = targetY;
                     vx = 0;
                     vy = 0;
-                    curTiltDeg = 0;
+                    curAngleDeg = 0;
+                    angleVel = 0;
                     tiltX = 0;
                     tiltY = 0;
                     shearX = 0;
                     shearY = 0;
+                    boundarySquash = 0;
+                    recede = targetRecede;
+                    dodgeOffsetX = targetDodgeX;
                     press = targetPress;
                     holdPressure = targetPress;
                     pressVel = 0;
@@ -1682,11 +1959,16 @@ export const frostedHandEffect: FXPlugin = {
                     return;
                 }
 
+                // Scroll-momentum coupling: feed scrollVel into subtle vertical pitch & wrist lag
+                const scrollPitchBias = clamp(-scrollVel * 0.00018, -0.22, 0.22);
+                const scrollShearBias = clamp(-scrollVel * 0.00016 * dragShear, -0.22, 0.22);
+
                 accumulator += frameDt;
                 let steps = 0;
                 while (accumulator >= FIXED_DT && steps < 8) {
                     const dt = FIXED_DT;
 
+                    // 1. Hand position spring-damper
                     const ax = stiffness * (targetX - curX) - damping * vx;
                     const ay = stiffness * (targetY - curY) - damping * vy;
                     vx += ax * dt;
@@ -1694,45 +1976,84 @@ export const frostedHandEffect: FXPlugin = {
                     curX += vx * dt;
                     curY += vy * dt;
 
-                    const desiredRoll = clamp(vx * 0.013, -maxTilt, maxTilt);
-                    curTiltDeg += (desiredRoll - curTiltDeg) * (1 - Math.exp(-14 * dt));
+                    // 2. Elbow-Anchored Inverse Kinematics (±28° natural forearm swing!)
+                    // Virtual elbow pivot sits below the viewport and lags horizontally behind the hand
+                    const targetPivotX = lerp(boxWidth * 0.5, curX, 0.24);
+                    elbowPivotX += (targetPivotX - elbowPivotX) * (1 - Math.exp(-2.8 * dt));
+                    const pivotY = boxHeight + 0.62 * size;
+                    const ikRad = Math.atan2(curX - elbowPivotX, Math.max(40, pivotY - curY));
+                    const ikDeg = (ikRad * 180) / Math.PI;
+                    const velLeanDeg = clamp(vx * 0.016, -10, 10);
+                    const targetAngleDeg = clamp(ikDeg + velLeanDeg, -maxSwingDeg, maxSwingDeg);
 
+                    const angAccel = 160 * (targetAngleDeg - curAngleDeg) - 20 * angleVel;
+                    angleVel += angAccel * dt;
+                    curAngleDeg = clamp(curAngleDeg + angleVel * dt, -maxSwingDeg * 1.05, maxSwingDeg * 1.05);
+
+                    // 3. 3D perspective torque coupled to pointer velocity + scroll momentum
                     const desiredTiltX = clamp(vx * 0.00042 - shearX * 0.35, -0.32, 0.32);
-                    const desiredTiltY = clamp(-vy * 0.00042 + shearY * 0.35, -0.32, 0.32);
+                    const desiredTiltY = clamp(-vy * 0.00042 + shearY * 0.35 + scrollPitchBias, -0.36, 0.36);
                     tiltX += (desiredTiltX - tiltX) * (1 - Math.exp(-12 * dt));
                     tiltY += (desiredTiltY - tiltY) * (1 - Math.exp(-12 * dt));
 
+                    // 4. Stick-slip shear + scroll inertia wrist lag
                     if (!isGrabbing || performance.now() - lastDragTime > 45) {
                         targetShearX *= Math.exp(-14 * dt);
                         targetShearY *= Math.exp(-14 * dt);
                         dragSpeed *= Math.exp(-12 * dt);
                     }
                     const sax = 190 * (targetShearX - shearX) - 22 * shearVx;
-                    const say = 190 * (targetShearY - shearY) - 22 * shearVy;
+                    const say = 190 * (targetShearY + scrollShearBias - shearY) - 22 * shearVy;
                     shearVx += sax * dt;
                     shearVy += say * dt;
                     shearX += shearVx * dt;
                     shearY += shearVy * dt;
 
+                    // 5. Boundary micro-squash spring
+                    const sqAccel = 220 * (targetBoundarySquash - boundarySquash) - 20 * boundarySquashVel;
+                    boundarySquashVel += sqAccel * dt;
+                    boundarySquash = clamp(boundarySquash + boundarySquashVel * dt, 0, 0.09);
+
+                    // 6. Interactive auto-recede & gentle horizontal dodge
+                    recede += (targetRecede - recede) * (1 - Math.exp(-13 * dt));
+                    dodgeOffsetX += (targetDodgeX - dodgeOffsetX) * (1 - Math.exp(-11 * dt));
+
+                    // 7. Press spring + gradual hold pressure
                     const pressAccel = 260 * (targetPress - press) - 24 * pressVel;
                     pressVel += pressAccel * dt;
                     press = clamp(press + pressVel * dt, 0, 1);
 
                     if (isPressed) {
-                        holdPressure += (1 - holdPressure) * (1 - Math.exp(-2.8 * dt));
+                        holdPressure += (1 - holdPressure) * (1 - Math.exp(-3.0 * dt));
                     } else {
                         holdPressure += (0 - holdPressure) * (1 - Math.exp(-11 * dt));
                     }
 
                     presence += (targetPresence - presence) * (1 - Math.exp(-10 * dt));
 
+                    // 8. Optional mirrored secondary touch hand
+                    if (h2Presence > 0.002 || h2TargetPresence > 0.002) {
+                        const ax2 = stiffness * (h2TargetX - h2X) - damping * h2Vx;
+                        const ay2 = stiffness * (h2TargetY - h2Y) - damping * h2Vy;
+                        h2Vx += ax2 * dt;
+                        h2Vy += ay2 * dt;
+                        h2X += h2Vx * dt;
+                        h2Y += h2Vy * dt;
+                        const ik2 = (Math.atan2(h2X - boxWidth * 0.5, Math.max(40, pivotY - h2Y)) * 180) / Math.PI;
+                        h2AngleDeg += (clamp(ik2, -maxSwingDeg, maxSwingDeg) - h2AngleDeg) * (1 - Math.exp(-14 * dt));
+                        h2Press += (h2TargetPress - h2Press) * (1 - Math.exp(-18 * dt));
+                        h2Presence += (h2TargetPresence - h2Presence) * (1 - Math.exp(-12 * dt));
+                    }
+
                     accumulator -= FIXED_DT;
                     steps++;
                 }
 
+                // Inertial grab-to-scroll momentum decay (with boundary squash if coasting hits edge!)
                 if (!isGrabbing && Math.abs(scrollVel) > 6) {
                     const moved = scrollTargetBy(scrollVel * frameDt);
                     if (!moved) {
+                        boundarySquashVel += clamp(Math.abs(scrollVel) * 0.0005, 0.08, 0.45);
                         scrollVel = 0;
                     } else {
                         scrollVel *= Math.exp(-5.5 * frameDt);
@@ -1742,68 +2063,101 @@ export const frostedHandEffect: FXPlugin = {
                     }
                 }
 
+                // Track opt-in fingertip condensation energy for guaranteed 0% idle sleep
                 const effPress = clamp((press * 0.85 + holdPressure * 0.25) * pressForce, 0, 1.35);
                 if (condensation) {
                     condensationEnergy = Math.max(
                         0,
-                        condensationEnergy * Math.exp(-frameDt / condensationDecay) - 0.004
+                        condensationEnergy * Math.exp(-frameDt / condensationDecay) - 0.005
                     );
-                    if (effPress > 0.55 && presence > 0.1 && dragSpeed < 450) {
+                    if (effPress > 0.58 && presence > 0.1 && dragSpeed < 400) {
                         condensationEnergy = Math.max(
                             condensationEnergy,
-                            clamp((effPress - 0.55) / 0.45, 0, 1) * presence
+                            clamp((effPress - 0.58) / 0.42, 0, 1) * presence
                         );
                     }
                 } else {
                     condensationEnergy = 0;
                 }
 
+                // Auto-sleep check: zero idle CPU once all springs & condensation settle!
+                const targetPivotNow = lerp(boxWidth * 0.5, targetX, 0.24);
+                const ikRestDeg = clamp(
+                    (Math.atan2(targetX - targetPivotNow, Math.max(40, boxHeight + 0.62 * size - targetY)) * 180) / Math.PI,
+                    -maxSwingDeg,
+                    maxSwingDeg
+                );
+
                 const posSettled =
                     Math.abs(targetX - curX) < 0.05 &&
                     Math.abs(targetY - curY) < 0.05 &&
                     Math.abs(vx) < 0.08 &&
-                    Math.abs(vy) < 0.08;
-                const tiltSettled =
-                    Math.abs(curTiltDeg) < 0.03 && Math.abs(tiltX) < 0.002 && Math.abs(tiltY) < 0.002;
+                    Math.abs(vy) < 0.08 &&
+                    Math.abs(targetPivotNow - elbowPivotX) < 0.15;
+                const angleSettled =
+                    Math.abs(ikRestDeg - curAngleDeg) < 0.05 &&
+                    Math.abs(angleVel) < 0.08 &&
+                    Math.abs(tiltX) < 0.002 &&
+                    Math.abs(tiltY) < 0.002;
                 const shearSettled =
                     Math.abs(shearX) < 0.002 &&
                     Math.abs(shearY) < 0.002 &&
                     Math.abs(shearVx) < 0.01 &&
                     Math.abs(shearVy) < 0.01;
+                const squashSettled =
+                    Math.abs(targetBoundarySquash - boundarySquash) < 0.001 &&
+                    Math.abs(boundarySquashVel) < 0.005;
+                const recedeSettled =
+                    Math.abs(targetRecede - recede) < 0.002 && Math.abs(targetDodgeX - dodgeOffsetX) < 0.08;
                 const pressSettled =
                     !isPressed &&
                     Math.abs(targetPress - press) < 0.001 &&
                     Math.abs(pressVel) < 0.001 &&
                     holdPressure < 0.002;
                 const presenceSettled = Math.abs(targetPresence - presence) < 0.001;
+                const h2Settled =
+                    secondPointerId === null &&
+                    Math.abs(h2TargetPresence - h2Presence) < 0.002 &&
+                    Math.abs(h2Press) < 0.005;
                 const scrollSettled = !isGrabbing && Math.abs(scrollVel) <= 6;
                 const condSettled = condensationEnergy < 0.005;
 
                 if (
                     posSettled &&
-                    tiltSettled &&
+                    angleSettled &&
                     shearSettled &&
+                    squashSettled &&
+                    recedeSettled &&
                     pressSettled &&
                     presenceSettled &&
+                    h2Settled &&
                     scrollSettled &&
                     condSettled
                 ) {
                     curX = targetX;
                     curY = targetY;
+                    elbowPivotX = targetPivotNow;
                     vx = 0;
                     vy = 0;
-                    curTiltDeg = 0;
+                    curAngleDeg = ikRestDeg;
+                    angleVel = 0;
                     tiltX = 0;
                     tiltY = 0;
                     shearX = 0;
                     shearY = 0;
                     shearVx = 0;
                     shearVy = 0;
+                    boundarySquash = targetBoundarySquash;
+                    boundarySquashVel = 0;
+                    recede = targetRecede;
+                    dodgeOffsetX = targetDodgeX;
                     dragSpeed = 0;
                     press = targetPress;
                     pressVel = 0;
                     holdPressure = 0;
                     presence = targetPresence;
+                    h2Presence = h2TargetPresence;
+                    h2Press = h2TargetPress;
                     scrollVel = 0;
                     condensationEnergy = 0;
                     renderFrame(frameDt, true);
@@ -1815,7 +2169,8 @@ export const frostedHandEffect: FXPlugin = {
             },
 
             setOptions(next: FXOptions) {
-                let assetChanged = false;
+                let primaryAssetChanged = false;
+                let relaxedAssetChanged = false;
                 if (typeof next.size === 'number' && next.size > 20) size = next.size;
                 if (typeof next.idleBlur === 'number') idleBlur = Math.max(0, next.idleBlur);
                 if (typeof next.pressBlur === 'number') pressBlur = Math.max(0, next.pressBlur);
@@ -1823,15 +2178,28 @@ export const frostedHandEffect: FXPlugin = {
                 if (typeof next.pressOpacity === 'number') pressOpacity = clamp(next.pressOpacity, 0, 1);
                 if (typeof next.stiffness === 'number' && next.stiffness > 1) stiffness = next.stiffness;
                 if (typeof next.damping === 'number' && next.damping > 0.5) damping = next.damping;
-                if (typeof next.tilt === 'number') maxTilt = clamp(next.tilt, 0, 45);
+                if (typeof next.swingAngle === 'number') {
+                    maxSwingDeg = clamp(next.swingAngle, 0, 42);
+                } else if (typeof next.tilt === 'number') {
+                    maxSwingDeg = clamp(next.tilt, 0, 42);
+                }
+                if (next.tone !== undefined) tone = normalizeTone(next.tone);
                 if (typeof next.pressForce === 'number') {
                     pressForce = clamp(next.pressForce, 0.3, 1.8);
                     renderer?.markHeightDirty();
                 }
                 if (typeof next.frostDepth === 'number') frostDepth = clamp(next.frostDepth, 0.3, 2.0);
                 if (typeof next.dragShear === 'number') dragShear = clamp(next.dragShear, 0, 2.0);
+                if (typeof next.multiTouch === 'boolean') {
+                    multiTouch = next.multiTouch;
+                    if (!multiTouch) {
+                        secondPointerId = null;
+                        h2TargetPresence = 0;
+                        h2TargetPress = 0;
+                    }
+                }
                 if (typeof next.condensationDecay === 'number') {
-                    condensationDecay = clamp(next.condensationDecay, 0.25, 2.5);
+                    condensationDecay = clamp(next.condensationDecay, 0.25, 2.0);
                 }
                 if (typeof next.condensation === 'boolean' && next.condensation !== condensation) {
                     condensation = next.condensation;
@@ -1872,23 +2240,37 @@ export const frostedHandEffect: FXPlugin = {
                     const clean = next.depthMapSrc.trim();
                     if (clean !== depthMapSrc) {
                         depthMapSrc = clean;
-                        assetChanged = true;
+                        primaryAssetChanged = true;
+                    }
+                }
+                if (typeof next.relaxedDepthMapSrc === 'string') {
+                    const clean = next.relaxedDepthMapSrc.trim();
+                    if (clean !== relaxedDepthMapSrc) {
+                        relaxedDepthMapSrc = clean;
+                        relaxedAssetChanged = true;
                     }
                 }
                 if (typeof next.silhouetteSrc === 'string') {
                     const clean = next.silhouetteSrc.trim();
                     if (clean !== silhouetteSrc) {
                         silhouetteSrc = clean;
-                        assetChanged = true;
+                        primaryAssetChanged = true;
                     }
                 }
-                if (assetChanged) {
+                if (primaryAssetChanged) {
                     if (depthMapSrc) {
-                        renderer?.loadCustomImage(depthMapSrc, true);
+                        renderer?.loadPrimaryImage(depthMapSrc, true);
                     } else if (silhouetteSrc) {
-                        renderer?.loadCustomImage(silhouetteSrc, false);
+                        renderer?.loadPrimaryImage(silhouetteSrc, false);
                     } else {
-                        renderer?.clearCustomImage();
+                        renderer?.clearPrimaryImage();
+                    }
+                }
+                if (relaxedAssetChanged) {
+                    if (relaxedDepthMapSrc) {
+                        renderer?.loadRelaxedImage(relaxedDepthMapSrc);
+                    } else {
+                        renderer?.clearRelaxedImage();
                     }
                 }
                 if (typeof next.handColor === 'string' && next.handColor.trim() && next.handColor.trim() !== handColor) {
@@ -1962,6 +2344,7 @@ export const frostedHandEffect: FXPlugin = {
                 stageEl.remove();
                 sheenEl.remove();
                 el.removeAttribute('data-fx-ready');
+                delete (el as unknown as Record<string, unknown>).__fluxFrostedHand;
                 if (!pageMode) {
                     el.style.position = origPosition;
                 }

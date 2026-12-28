@@ -45,51 +45,61 @@ export type FaceReactDeformMode = 'pinch' | 'squish' | 'auto';
 
 export type FrostedHandBlendMode = 'difference' | 'exclusion' | 'normal' | 'multiply';
 
+export type FrostedHandTone = 'noir' | 'warm-skin' | 'ice';
+
 export interface FrostedHandOptions {
-    /** Hand silhouette width in CSS pixels (default: 220) */
+    /** Hand silhouette width in CSS pixels (default: 230) */
     size?: number;
-    /** Gaussian blur in px while hovering behind frosted glass (default: 16) */
+    /** Gaussian blur in px while hovering behind frosted glass (default: 11.5) */
     idleBlur?: number;
-    /** Gaussian blur in px when pressed flat against frosted glass (default: 1.5) */
+    /** Tight optical etched-glass core blur in px on full press (default: 1.4) */
     pressBlur?: number;
-    /** Shadow opacity while hovering behind glass (default: 0.45) */
+    /** Shadow opacity while hovering behind glass (default: 0.60) */
     idleOpacity?: number;
-    /** Shadow opacity when pressed flat against glass (default: 0.95) */
+    /** Shadow opacity when pressed flat against glass (default: 0.96) */
     pressOpacity?: number;
     /** 120Hz cursor spring stiffness (default: 140) */
     stiffness?: number;
     /** 120Hz cursor spring damping (default: 18) */
     damping?: number;
-    /** Maximum velocity-coupled wrist tilt angle in degrees (default: 18) */
+    /** Max elbow-anchored arm swing / tilt angle in degrees (default: 28; alias for swingAngle) */
     tilt?: number;
+    /** Max elbow-anchored inverse-kinematics forearm swing angle in degrees (default: 28) */
+    swingAngle?: number;
     /** CSS blend mode for typography contrast inversion (default: 'difference') */
     blendMode?: FrostedHandBlendMode | string;
+    /** Optical color grading tone: 'noir' | 'warm-skin' | 'ice' (default: 'noir') */
+    tone?: FrostedHandTone;
     /** Enable physical click-and-drag scrolling with momentum (default: true) */
     grabScroll?: boolean;
     /** Render subtle frosted-glass satin grain sheen over the stage (default: true) */
     frostedOverlay?: boolean;
     /** Hide native OS cursor inside the frosted stage (default: false) */
     hideCursor?: boolean;
-    /** Optional custom grayscale heightmap URL (1.0 = closest to glass, 0.0 = deep wrist/background) */
+    /** Optional grayscale heightmap URL for flat pressed hand (1.0 = glass contact, 0.0 = deep forearm) */
     depthMapSrc?: string;
+    /** Optional aligned grayscale heightmap URL for relaxed hover pose (morphs smoothly into depthMapSrc on press) */
+    relaxedDepthMapSrc?: string;
     /** Optional custom silhouette SVG or PNG URL (hand, paw, logo, ghost) */
     silhouetteSrc?: string;
     /** Auto-invert dark custom silhouettes in difference/exclusion blend modes (default: true) */
     invertSilhouette?: boolean;
     /** Built-in hand shadow color used in 'normal' / 'multiply' blend modes (default: '#090b0f') */
     handColor?: string;
-    /** Keep the hand softly resting behind the glass before pointer hover (default: true) */
+    /** Keep the hand visibly resting behind the glass before pointer hover (default: true) */
     showWhenIdle?: boolean;
     /** Hertzian contact force multiplier controlling pad flattening & splay (0.3–1.8, default: 1.0) */
     pressForce?: number;
     /** Optical frosted-glass per-pixel scattering depth multiplier (0.3–2.0, default: 1.0) */
     frostDepth?: number;
-    /** Leave a subtle warm evaporating condensation imprint on sharpest contact pads after lifting (default: false) */
+    /** Opt-in tight fingertip-only condensation imprint after lifting (default: false) */
     condensation?: boolean;
-    /** Warm condensation evaporation time constant tau in seconds (default: 0.65) */
+    /** Fingertip condensation evaporation time constant tau in seconds (default: 0.58) */
     condensationDecay?: number;
     /** Stick-slip drag shear strength between planted fingertips and flexing palm/wrist (default: 1.0) */
     dragShear?: number;
+    /** Spawn a mirrored second hand on dual-finger touch interaction (default: true) */
+    multiTouch?: boolean;
 }
 
 export interface FaceReactCustomZone {
