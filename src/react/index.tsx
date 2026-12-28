@@ -2118,6 +2118,8 @@ export interface FrostedHandProps extends React.HTMLAttributes<HTMLElement>, Dev
     frostedOverlay?: boolean;
     /** Hide native OS cursor inside the frosted stage (default: false) */
     hideCursor?: boolean;
+    /** Optional custom grayscale heightmap URL (1.0 = closest to glass, 0.0 = deep wrist) */
+    depthMapSrc?: string;
     /** Optional custom silhouette SVG/PNG URL */
     silhouetteSrc?: string;
     /** Auto-invert dark custom silhouettes in difference/exclusion mode (default: true) */
@@ -2126,13 +2128,23 @@ export interface FrostedHandProps extends React.HTMLAttributes<HTMLElement>, Dev
     handColor?: string;
     /** Keep the hand softly resting behind the glass before pointer hover (default: true) */
     showWhenIdle?: boolean;
+    /** Hertzian contact force multiplier (0.3–1.8, default: 1.0) */
+    pressForce?: number;
+    /** Optical frosted-glass scattering gradient multiplier (0.3–2.0, default: 1.0) */
+    frostDepth?: number;
+    /** Enable warm evaporating condensation imprint FBO (default: true) */
+    condensation?: boolean;
+    /** Condensation evaporation time constant tau in seconds (default: 1.2) */
+    condensationDecay?: number;
+    /** Stick-slip palm-vs-fingertip drag shear multiplier (default: 1.0) */
+    dragShear?: number;
     respectReducedMotion?: boolean;
     disabled?: boolean;
 }
 
 export function FrostedHand({
     as = 'div',
-    size = 220,
+    size = 230,
     idleBlur = 16,
     pressBlur = 1.5,
     idleOpacity = 0.45,
@@ -2144,10 +2156,16 @@ export function FrostedHand({
     grabScroll = true,
     frostedOverlay = true,
     hideCursor = false,
+    depthMapSrc,
     silhouetteSrc,
     invertSilhouette = true,
     handColor = '#090b0f',
     showWhenIdle = true,
+    pressForce = 1.0,
+    frostDepth = 1.0,
+    condensation = true,
+    condensationDecay = 1.2,
+    dragShear = 1.0,
     respectReducedMotion = true,
     disabled = false,
     children,
@@ -2169,10 +2187,16 @@ export function FrostedHand({
             grabScroll,
             frostedOverlay,
             hideCursor,
+            depthMapSrc,
             silhouetteSrc,
             invertSilhouette,
             handColor,
             showWhenIdle,
+            pressForce,
+            frostDepth,
+            condensation,
+            condensationDecay,
+            dragShear,
             respectReducedMotion,
             ...deviceOpts,
         },

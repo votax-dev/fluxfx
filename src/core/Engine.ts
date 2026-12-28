@@ -837,6 +837,7 @@ export class FluxEngine {
             'hideCursor',
             'invertSilhouette',
             'showWhenIdle',
+            'condensation',
         ]);
         const stringProps = new Set([
             'text',
@@ -887,6 +888,7 @@ export class FluxEngine {
             'separator',
             'defer',
             'silhouetteSrc',
+            'depthMapSrc',
             'handColor',
             'blendMode',
         ]);
