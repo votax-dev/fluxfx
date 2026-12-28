@@ -70,6 +70,8 @@ export interface FrostedHandOptions {
     frostedOverlay?: boolean;
     /** Hide native OS cursor inside the frosted stage (default: false) */
     hideCursor?: boolean;
+    /** Optional custom grayscale heightmap URL (1.0 = closest to glass, 0.0 = deep wrist/background) */
+    depthMapSrc?: string;
     /** Optional custom silhouette SVG or PNG URL (hand, paw, logo, ghost) */
     silhouetteSrc?: string;
     /** Auto-invert dark custom silhouettes in difference/exclusion blend modes (default: true) */
@@ -78,6 +80,16 @@ export interface FrostedHandOptions {
     handColor?: string;
     /** Keep the hand softly resting behind the glass before pointer hover (default: true) */
     showWhenIdle?: boolean;
+    /** Hertzian contact force multiplier controlling pad flattening & splay (0.3–1.8, default: 1.0) */
+    pressForce?: number;
+    /** Optical frosted-glass per-pixel scattering depth multiplier (0.3–2.0, default: 1.0) */
+    frostDepth?: number;
+    /** Leave a warm evaporating condensation imprint on the glass after lifting (default: true) */
+    condensation?: boolean;
+    /** Warm condensation evaporation time constant tau in seconds (default: 1.2) */
+    condensationDecay?: number;
+    /** Stick-slip drag shear strength between planted fingertips and flexing palm/wrist (default: 1.0) */
+    dragShear?: number;
 }
 
 export interface FaceReactCustomZone {
