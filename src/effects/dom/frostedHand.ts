@@ -1358,6 +1358,13 @@ export const frostedHandEffect: FXPlugin = {
         let blendMode: FrostedHandBlendMode = normalizeBlendMode(options.blendMode);
         let tone: FrostedHandTone = normalizeTone(options.tone);
         let grabScroll = options.grabScroll !== false;
+        let scrollPush = options.scrollPush !== false;
+        let scrollStrokeOpt =
+            typeof options.scrollStroke === 'number' && options.scrollStroke >= 30
+                ? clamp(options.scrollStroke, 30, 220)
+                : 0;
+        const getMaxStroke = () =>
+            scrollStrokeOpt > 0 ? scrollStrokeOpt : clamp(Math.round(size * 0.44), 75, 115);
         let frostedOverlay = options.frostedOverlay !== false;
         let hideCursor = options.hideCursor === true;
         let depthMapSrc = typeof options.depthMapSrc === 'string' ? options.depthMapSrc.trim() : '';
@@ -1574,6 +1581,28 @@ export const frostedHandEffect: FXPlugin = {
         let dragMoved = false;
         let scrollVel = 0;
 
+        // Scroll-Driven Hand Push & Lift/Re-Grip Ratchet state (passive wheel/trackpad scroll)
+        const readScrollTop = (): number => {
+            if (pageMode) {
+                const scroller = document.scrollingElement || document.documentElement;
+                return scroller ? scroller.scrollTop : window.scrollY || 0;
+            }
+            return el.scrollTop;
+        };
+        let lastObservedScrollTop = readScrollTop();
+        let lastScrollEventTs = 0;
+        let scrollPushActive = false;
+        let scrollPushLastTs = 0;
+        let scrollPushPressTarget = 0;
+        let wheelScrollVel = 0;
+        let strokeY = 0;
+        let strokeVy = 0;
+        let targetStrokeY = 0;
+        let isRegripping = false;
+        let regripTimer = 0;
+        let regripDir = 1; // +1 = scrolling down (hand pushing up), -1 = scrolling up (hand pushing down)
+        let regripCount = 0;
+
         let secondPointerId: number | null = null;
         let h2X = boxWidth * 0.35;
         let h2Y = boxHeight * 0.50;
@@ -1590,6 +1619,7 @@ export const frostedHandEffect: FXPlugin = {
         let accumulator = 0;
 
         const publishTelemetry = (forceNow = 0, hertzNow = 0) => {
+            const renderY = clamp(curY + strokeY, -size * 0.22, boxHeight + size * 0.22);
             (el as unknown as Record<string, unknown>).__fluxFrostedHand = {
                 angleDeg: Number(curAngleDeg.toFixed(2)),
                 press: Number(press.toFixed(3)),
@@ -1601,6 +1631,11 @@ export const frostedHandEffect: FXPlugin = {
                 presence: Number(presence.toFixed(3)),
                 boundarySquash: Number(boundarySquash.toFixed(3)),
                 secondHandPresence: Number(h2Presence.toFixed(3)),
+                scrollPushActive,
+                isRegripping,
+                regripCount,
+                strokeY: Number(strokeY.toFixed(2)),
+                renderY: Number(renderY.toFixed(2)),
             };
         };
 
@@ -1632,6 +1667,7 @@ export const frostedHandEffect: FXPlugin = {
                 const next = clamp(prev + deltaY, 0, max);
                 if (Math.abs(next - prev) < 0.05) return false;
                 scroller.scrollTop = next;
+                lastObservedScrollTop = next;
                 return true;
             }
             if (!isScrollableElement(el)) return false;
@@ -1640,6 +1676,7 @@ export const frostedHandEffect: FXPlugin = {
             const next = clamp(prev + deltaY, 0, max);
             if (Math.abs(next - prev) < 0.05) return false;
             el.scrollTop = next;
+            lastObservedScrollTop = next;
             syncScrollLayerOffset();
             return true;
         };
@@ -1692,10 +1729,18 @@ export const frostedHandEffect: FXPlugin = {
             const condDecay = condActive ? Math.exp(-frameDt / condensationDecay) : 0;
             const sqY = isReducedMotion ? 1 : 1 - boundarySquash;
             const sqX = isReducedMotion ? 1 : 1 + boundarySquash * 0.65;
+            const renderHandY = isReducedMotion
+                ? curY
+                : clamp(curY + strokeY, -size * 0.22, boxHeight + size * 0.22);
+            const effCondDragSpeed = isGrabbing
+                ? dragSpeed
+                : isRegripping
+                    ? 520
+                    : Math.abs(wheelScrollVel) * 0.14;
 
             renderer.render({
                 handX: curX + dodgeOffsetX,
-                handY: curY,
+                handY: renderHandY,
                 handSize: size,
                 angleRad: isReducedMotion ? 0 : (curAngleDeg * Math.PI) / 180,
                 tiltX: isReducedMotion ? 0 : tiltX,
@@ -1711,7 +1756,7 @@ export const frostedHandEffect: FXPlugin = {
                 glassPush: currentGlassPush,
                 presence,
                 recede,
-                dragSpeed,
+                dragSpeed: effCondDragSpeed,
                 idleBlur: isReducedMotion ? idleBlur * 0.65 : idleBlur,
                 pressBlur,
                 idleOpacity,
@@ -1747,8 +1792,10 @@ export const frostedHandEffect: FXPlugin = {
             }
         };
 
+        let overInteractive = false;
         const updateInteractiveRecede = (target: EventTarget | null, clientX: number) => {
             const hit = findInteractiveTarget(target, el);
+            overInteractive = Boolean(hit);
             if (hit && !isGrabbing) {
                 targetRecede = 1;
                 const hr = hit.getBoundingClientRect();
@@ -1871,6 +1918,12 @@ export const frostedHandEffect: FXPlugin = {
 
             isPressed = true;
             targetPress = interactiveHit ? 0.28 : 1;
+            // Manual click-hold / grab-scroll takes immediate priority over scrollPush
+            scrollPushActive = false;
+            isRegripping = false;
+            scrollPushPressTarget = 0;
+            targetStrokeY = 0;
+            wheelScrollVel = 0;
             scrollVel = 0;
             dragSpeed = 0;
             targetBoundarySquash = 0;
@@ -1952,6 +2005,7 @@ export const frostedHandEffect: FXPlugin = {
 
         const onPointerLeave = () => {
             pointerInside = false;
+            overInteractive = false;
             targetRecede = 0;
             targetDodgeX = 0;
             if (!isGrabbing) {
@@ -1978,11 +2032,96 @@ export const frostedHandEffect: FXPlugin = {
             } else {
                 rectDirty = true;
             }
+
+            const nowTop = readScrollTop();
+            const deltaScroll = nowTop - lastObservedScrollTop;
+            lastObservedScrollTop = nowTop;
+
+            // Cancel leftover grab-scroll inertia if an external scroll (wheel, scrollbar, or programmatic scrollTo) occurred
+            if (!isGrabbing && Math.abs(deltaScroll) >= 0.25 && Math.abs(scrollVel) > 0.1) {
+                scrollVel = 0;
+            }
+
+            if (!scrollPush || isReducedMotion || isPaused || isPressed || isGrabbing) {
+                return;
+            }
+            if (Math.abs(deltaScroll) < 0.25) {
+                return;
+            }
+
+            const now = performance.now();
+            const dtSec = lastScrollEventTs > 0 ? clamp((now - lastScrollEventTs) / 1000, 0.008, 0.12) : 0.016;
+            lastScrollEventTs = now;
+            scrollPushLastTs = now;
+            scrollPushActive = true;
+
+            const instantVel = clamp(deltaScroll / dtSec, -2800, 2800);
+            wheelScrollVel = wheelScrollVel * 0.45 + instantVel * 0.55;
+            const scrollDir = deltaScroll > 0 ? 1 : -1;
+
+            // Keep hand visible & well-positioned if user scrolls before moving cursor onto the stage
+            if (!pointerInside) {
+                targetPresence = 1;
+                targetX = boxWidth * 0.54;
+                targetY = boxHeight * 0.56;
+            } else {
+                targetPresence = 1;
+            }
+            // Clear stale interactive button recede while actively pushing content (unless pointer still rests on a button)
+            if (!overInteractive && targetRecede > 0) {
+                targetRecede = 0;
+                targetDodgeX = 0;
+            }
+
+            const maxStroke = getMaxStroke();
+
+            if (isRegripping) {
+                // Keep tracking latest direction while finishing quick lift-and-return glide
+                regripDir = scrollDir;
+                wakeLoop();
+                return;
+            }
+
+            // Velocity-scaled auto-press (0.85..1.0) so fingers immediately unfold & grip the glass
+            scrollPushPressTarget = clamp(0.85 + Math.min(Math.abs(wheelScrollVel) / 1400, 1) * 0.15, 0.85, 1.0);
+
+            // 1:1 Content-Coupled Push Stroke: scrolling down (deltaScroll > 0) moves text UP -> hand pushes UP (-deltaScroll)
+            const nextStroke = targetStrokeY - deltaScroll;
+
+            if (
+                (scrollDir > 0 && nextStroke <= -maxStroke) ||
+                (scrollDir < 0 && nextStroke >= maxStroke)
+            ) {
+                // Reached realistic arm travel limit -> trigger organic lift, return glide & re-grip cycle
+                targetStrokeY = clamp(nextStroke, -maxStroke, maxStroke);
+                isRegripping = true;
+                regripTimer = 0;
+                regripDir = scrollDir;
+                regripCount++;
+                scrollPushPressTarget = 0.15;
+            } else {
+                targetStrokeY = clamp(nextStroke, -maxStroke, maxStroke);
+            }
+
+            wakeLoop();
         };
 
-        const onWheel = () => {
+        const onWheel = (e: WheelEvent) => {
             if (Math.abs(scrollVel) > 0.1) {
                 scrollVel = 0;
+            }
+            if (!scrollPush || isReducedMotion || isPaused || isPressed || isGrabbing) return;
+            if (Math.abs(e.deltaY) < 0.5) return;
+            // Subtle tactile boundary micro-squash if user wheel-pushes against top/bottom scroll stop
+            const curTop = readScrollTop();
+            const maxTop = pageMode
+                ? Math.max(0, (document.scrollingElement || document.documentElement).scrollHeight - window.innerHeight)
+                : Math.max(0, el.scrollHeight - el.clientHeight);
+            const atTopWall = curTop <= 0.5 && e.deltaY < 0;
+            const atBottomWall = maxTop > 2 && curTop >= maxTop - 0.5 && e.deltaY > 0;
+            if (atTopWall || atBottomWall) {
+                boundarySquashVel = clamp(boundarySquashVel + Math.min(Math.abs(e.deltaY) * 0.0025, 0.22), 0, 0.45);
+                wakeLoop();
             }
         };
 
@@ -2018,6 +2157,13 @@ export const frostedHandEffect: FXPlugin = {
                 boundarySquash = 0;
                 boundarySquashVel = 0;
                 scrollVel = 0;
+                scrollPushActive = false;
+                isRegripping = false;
+                scrollPushPressTarget = 0;
+                wheelScrollVel = 0;
+                strokeY = 0;
+                strokeVy = 0;
+                targetStrokeY = 0;
                 condensationEnergy = 0;
                 renderer?.clearCondensation();
             }
@@ -2077,14 +2223,69 @@ export const frostedHandEffect: FXPlugin = {
                     pressVel = 0;
                     presence = targetPresence;
                     scrollVel = 0;
+                    scrollPushActive = false;
+                    isRegripping = false;
+                    scrollPushPressTarget = 0;
+                    wheelScrollVel = 0;
+                    strokeY = 0;
+                    strokeVy = 0;
+                    targetStrokeY = 0;
                     condensationEnergy = 0;
                     renderFrame(frameDt, true);
                     isDirty = false;
                     return;
                 }
 
-                const scrollPitchBias = clamp(-scrollVel * 0.00022, -0.26, 0.26);
-                const scrollShearBias = clamp(-scrollVel * 0.00020 * dragShear, -0.26, 0.26);
+                // Manage Scroll-Driven Hand Push settle & Lift/Re-Grip Ratchet state machine
+                const nowMs = performance.now();
+                if (scrollPushActive && !isPressed && !isGrabbing) {
+                    const sinceScrollMs = nowMs - scrollPushLastTs;
+                    if (isRegripping) {
+                        regripTimer += frameDt;
+                        const maxStroke = getMaxStroke();
+                        if (regripTimer < 0.055) {
+                            // Phase A: lift cleanly off glass (leaving fingertip condensation at release point)
+                            scrollPushPressTarget = 0.14;
+                        } else if (regripTimer < 0.165) {
+                            // Phase B: spring arm smoothly to opposite start of stroke window (zero teleport!)
+                            scrollPushPressTarget = 0.14;
+                            targetStrokeY = regripDir > 0 ? maxStroke * 0.68 : -maxStroke * 0.68;
+                        } else {
+                            // Phase C: re-grip onto glass if user is still scrolling, else settle
+                            isRegripping = false;
+                            if (sinceScrollMs < 170) {
+                                scrollPushPressTarget = clamp(
+                                    0.86 + Math.min(Math.abs(wheelScrollVel) / 1400, 1) * 0.14,
+                                    0.86,
+                                    1.0
+                                );
+                            } else {
+                                scrollPushActive = false;
+                                scrollPushPressTarget = 0;
+                                targetStrokeY = 0;
+                            }
+                        }
+                    } else if (sinceScrollMs > 155) {
+                        // Scrolling stopped -> lift hand smoothly, leave fingertip condensation, spring back to cursor
+                        scrollPushActive = false;
+                        scrollPushPressTarget = 0;
+                        targetStrokeY = 0;
+                    }
+                } else if (!scrollPushActive && !isRegripping && targetStrokeY !== 0) {
+                    targetStrokeY = 0;
+                }
+
+                const activeScrollVel = isGrabbing ? scrollVel : wheelScrollVel;
+                const scrollPitchBias = clamp(-activeScrollVel * 0.00024, -0.28, 0.28);
+                const scrollShearBias = clamp(-activeScrollVel * 0.00026 * dragShear, -0.34, 0.34);
+                const scrollAngleBias = scrollPushActive && !isRegripping
+                    ? clamp(-wheelScrollVel * 0.0042, -7.5, 7.5)
+                    : 0;
+                const effectivePressTarget = isPressed
+                    ? targetPress
+                    : scrollPushActive
+                        ? scrollPushPressTarget
+                        : 0;
 
                 accumulator += frameDt;
                 let steps = 0;
@@ -2098,20 +2299,32 @@ export const frostedHandEffect: FXPlugin = {
                     curX += vx * dt;
                     curY += vy * dt;
 
+                    // Crisp 1:1 lockstep spring during active scroll-push; smooth elastic return on lift/re-grip/settle
+                    const strokeStiff = scrollPushActive && !isRegripping ? 520 : isRegripping ? 310 : 185;
+                    const strokeDamp = scrollPushActive && !isRegripping ? 44 : isRegripping ? 28 : 22;
+                    const sAcc = strokeStiff * (targetStrokeY - strokeY) - strokeDamp * strokeVy;
+                    strokeVy += sAcc * dt;
+                    strokeY += strokeVy * dt;
+
+                    if (!scrollPushActive || nowMs - scrollPushLastTs > 45) {
+                        wheelScrollVel *= Math.exp(-13 * dt);
+                    }
+
+                    const curRenderY = clamp(curY + strokeY, -size * 0.22, boxHeight + size * 0.22);
                     const targetPivotX = lerp(boxWidth * 0.5, curX, 0.24);
                     elbowPivotX += (targetPivotX - elbowPivotX) * (1 - Math.exp(-2.8 * dt));
                     const pivotY = boxHeight + 0.65 * size;
-                    const ikRad = Math.atan2(curX - elbowPivotX, Math.max(40, pivotY - curY));
+                    const ikRad = Math.atan2(curX - elbowPivotX, Math.max(40, pivotY - curRenderY));
                     const ikDeg = (ikRad * 180) / Math.PI;
                     const velLeanDeg = clamp(vx * 0.016, -10, 10);
-                    const targetAngleDeg = clamp(ikDeg + velLeanDeg, -maxSwingDeg, maxSwingDeg);
+                    const targetAngleDeg = clamp(ikDeg + velLeanDeg + scrollAngleBias, -maxSwingDeg, maxSwingDeg);
 
                     const angAccel = 160 * (targetAngleDeg - curAngleDeg) - 20 * angleVel;
                     angleVel += angAccel * dt;
                     curAngleDeg = clamp(curAngleDeg + angleVel * dt, -maxSwingDeg * 1.05, maxSwingDeg * 1.05);
 
                     const desiredTiltX = clamp(vx * 0.00044 - shearX * 0.42, -0.35, 0.35);
-                    const desiredTiltY = clamp(-vy * 0.00044 + shearY * 0.44 + scrollPitchBias, -0.38, 0.38);
+                    const desiredTiltY = clamp(-(vy + strokeVy * 0.35) * 0.00044 + shearY * 0.44 + scrollPitchBias, -0.38, 0.38);
                     tiltX += (desiredTiltX - tiltX) * (1 - Math.exp(-12 * dt));
                     tiltY += (desiredTiltY - tiltY) * (1 - Math.exp(-12 * dt));
 
@@ -2134,18 +2347,23 @@ export const frostedHandEffect: FXPlugin = {
                     recede += (targetRecede - recede) * (1 - Math.exp(-13 * dt));
                     dodgeOffsetX += (targetDodgeX - dodgeOffsetX) * (1 - Math.exp(-11 * dt));
 
-                    const pressAccel = 260 * (targetPress - press) - 24 * pressVel;
+                    const pressStiff = scrollPushActive ? 340 : 260;
+                    const pressDamp = scrollPushActive ? 28 : 24;
+                    const pressAccel = pressStiff * (effectivePressTarget - press) - pressDamp * pressVel;
                     pressVel += pressAccel * dt;
                     press = clamp(press + pressVel * dt, 0, 1);
 
-                    // Progressive hold-force ramp F (0 -> 1 over ~0.24-0.34s while holding down)
+                    // Progressive hold-force ramp F (0 -> 1 over ~0.24-0.34s on manual hold; swift grip on scrollPush)
                     if (isPressed && targetPress > 0.5) {
-                        const rampRate = 6.2; // reaches ~0.72 at 0.20s, ~0.90 at 0.36s, ~0.96 at 0.50s
+                        const rampRate = 6.2;
                         holdPressure += (1 - holdPressure) * (1 - Math.exp(-rampRate * dt));
                     } else if (isPressed) {
                         holdPressure += (0.20 - holdPressure) * (1 - Math.exp(-8.0 * dt));
+                    } else if (scrollPushActive && !isRegripping && scrollPushPressTarget > 0.5) {
+                        holdPressure += (scrollPushPressTarget - holdPressure) * (1 - Math.exp(-9.5 * dt));
                     } else {
-                        holdPressure += (0 - holdPressure) * (1 - Math.exp(-13.5 * dt));
+                        const decayRate = isRegripping ? 20.0 : 13.5;
+                        holdPressure += (0 - holdPressure) * (1 - Math.exp(-decayRate * dt));
                     }
 
                     presence += (targetPresence - presence) * (1 - Math.exp(-10 * dt));
@@ -2188,12 +2406,17 @@ export const frostedHandEffect: FXPlugin = {
                     0,
                     1.25
                 );
+                const effCondSpeed = isGrabbing
+                    ? dragSpeed
+                    : isRegripping
+                        ? 520
+                        : Math.abs(wheelScrollVel) * 0.14;
                 if (condensation) {
                     condensationEnergy = Math.max(
                         0,
                         condensationEnergy * Math.exp(-frameDt / condensationDecay) - 0.0022
                     );
-                    if (effForce > 0.32 && presence > 0.1 && dragSpeed < 380) {
+                    if (effForce > 0.32 && presence > 0.1 && effCondSpeed < 380) {
                         condensationEnergy = Math.max(
                             condensationEnergy,
                             clamp((effForce - 0.32) / 0.60, 0, 1) * presence
@@ -2233,9 +2456,17 @@ export const frostedHandEffect: FXPlugin = {
                     Math.abs(targetRecede - recede) < 0.002 && Math.abs(targetDodgeX - dodgeOffsetX) < 0.08;
                 const pressSettled =
                     !isPressed &&
+                    !scrollPushActive &&
+                    !isRegripping &&
                     Math.abs(targetPress - press) < 0.001 &&
                     Math.abs(pressVel) < 0.001 &&
                     holdPressure < 0.002;
+                const strokeSettled =
+                    !scrollPushActive &&
+                    !isRegripping &&
+                    Math.abs(targetStrokeY - strokeY) < 0.08 &&
+                    Math.abs(strokeVy) < 0.12 &&
+                    Math.abs(wheelScrollVel) < 2;
                 const presenceSettled = Math.abs(targetPresence - presence) < 0.001;
                 const h2Settled =
                     secondPointerId === null &&
@@ -2251,6 +2482,7 @@ export const frostedHandEffect: FXPlugin = {
                     squashSettled &&
                     recedeSettled &&
                     pressSettled &&
+                    strokeSettled &&
                     presenceSettled &&
                     h2Settled &&
                     scrollSettled &&
@@ -2258,6 +2490,12 @@ export const frostedHandEffect: FXPlugin = {
                 ) {
                     curX = targetX;
                     curY = targetY;
+                    strokeY = targetStrokeY;
+                    strokeVy = 0;
+                    wheelScrollVel = 0;
+                    scrollPushActive = false;
+                    isRegripping = false;
+                    scrollPushPressTarget = 0;
                     elbowPivotX = targetPivotNow;
                     vx = 0;
                     vy = 0;
@@ -2344,6 +2582,19 @@ export const frostedHandEffect: FXPlugin = {
                         scrollVel = 0;
                     }
                     applyInteractionStyles();
+                }
+                if (typeof next.scrollPush === 'boolean') {
+                    scrollPush = next.scrollPush;
+                    if (!scrollPush) {
+                        scrollPushActive = false;
+                        isRegripping = false;
+                        scrollPushPressTarget = 0;
+                        wheelScrollVel = 0;
+                        targetStrokeY = 0;
+                    }
+                }
+                if (typeof next.scrollStroke === 'number') {
+                    scrollStrokeOpt = next.scrollStroke >= 30 ? clamp(next.scrollStroke, 30, 220) : 0;
                 }
                 if (typeof next.hideCursor === 'boolean') {
                     hideCursor = next.hideCursor;

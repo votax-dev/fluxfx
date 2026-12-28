@@ -2119,6 +2119,10 @@ export interface FrostedHandProps extends React.HTMLAttributes<HTMLElement>, Dev
     tone?: FrostedHandTone;
     /** Enable click-and-drag grab-to-scroll with momentum (default: true) */
     grabScroll?: boolean;
+    /** Automatically press and push the hand in 1:1 lockstep with wheel/trackpad scrolling, with lift & re-grip cycles (default: true) */
+    scrollPush?: boolean;
+    /** Max vertical hand push stroke in CSS pixels before lifting to re-grip (default: auto-scaled from size, ~75–115px) */
+    scrollStroke?: number;
     /** Render subtle frosted-glass satin grain sheen (default: true) */
     frostedOverlay?: boolean;
     /** Hide native OS cursor inside the frosted stage (default: false) */
@@ -2139,9 +2143,9 @@ export interface FrostedHandProps extends React.HTMLAttributes<HTMLElement>, Dev
     pressForce?: number;
     /** Optical frosted-glass scattering gradient multiplier (0.3–2.0, default: 1.0) */
     frostDepth?: number;
-    /** Opt-in tight fingertip-only condensation imprint FBO (default: false) */
+    /** Tight 5-fingertip + upper-thumb warm condensation imprint FBO (default: true) */
     condensation?: boolean;
-    /** Fingertip condensation evaporation time constant tau in seconds (default: 0.58) */
+    /** Fingertip condensation evaporation time constant tau in seconds (default: 0.95) */
     condensationDecay?: number;
     /** Stick-slip palm-vs-fingertip drag shear multiplier (default: 1.0) */
     dragShear?: number;
@@ -2165,6 +2169,8 @@ export function FrostedHand({
     blendMode = 'difference',
     tone = 'noir',
     grabScroll = true,
+    scrollPush = true,
+    scrollStroke,
     frostedOverlay = true,
     hideCursor = false,
     depthMapSrc,
@@ -2200,6 +2206,8 @@ export function FrostedHand({
             blendMode,
             tone,
             grabScroll,
+            scrollPush,
+            scrollStroke,
             frostedOverlay,
             hideCursor,
             depthMapSrc,
