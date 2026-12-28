@@ -84,9 +84,9 @@ export interface FrostedHandOptions {
     pressForce?: number;
     /** Optical frosted-glass per-pixel scattering depth multiplier (0.3–2.0, default: 1.0) */
     frostDepth?: number;
-    /** Leave a warm evaporating condensation imprint on the glass after lifting (default: true) */
+    /** Leave a subtle warm evaporating condensation imprint on sharpest contact pads after lifting (default: false) */
     condensation?: boolean;
-    /** Warm condensation evaporation time constant tau in seconds (default: 1.2) */
+    /** Warm condensation evaporation time constant tau in seconds (default: 0.65) */
     condensationDecay?: number;
     /** Stick-slip drag shear strength between planted fingertips and flexing palm/wrist (default: 1.0) */
     dragShear?: number;
