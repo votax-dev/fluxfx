@@ -48,15 +48,15 @@ export type FrostedHandBlendMode = 'difference' | 'exclusion' | 'normal' | 'mult
 export type FrostedHandTone = 'noir' | 'warm-skin' | 'ice';
 
 export interface FrostedHandOptions {
-    /** Hand silhouette width in CSS pixels (default: 230) */
+    /** Hand silhouette width in CSS pixels (default: 210) */
     size?: number;
-    /** Gaussian blur in px while hovering behind frosted glass (default: 11.5) */
+    /** Gaussian blur in px while hovering behind frosted glass (default: 11.0) */
     idleBlur?: number;
-    /** Tight optical etched-glass core blur in px on full press (default: 1.4) */
+    /** Tight optical etched-glass Lobe-A FTIR core blur in px on full press (default: 1.15) */
     pressBlur?: number;
-    /** Shadow opacity while hovering behind glass (default: 0.60) */
+    /** Shadow opacity while hovering behind glass (default: 0.62) */
     idleOpacity?: number;
-    /** Shadow opacity when pressed flat against glass (default: 0.96) */
+    /** Shadow opacity when pressed flat against glass (default: 0.97) */
     pressOpacity?: number;
     /** 120Hz cursor spring stiffness (default: 140) */
     stiffness?: number;
@@ -92,9 +92,9 @@ export interface FrostedHandOptions {
     pressForce?: number;
     /** Optical frosted-glass per-pixel scattering depth multiplier (0.3–2.0, default: 1.0) */
     frostDepth?: number;
-    /** Opt-in tight fingertip-only condensation imprint after lifting (default: false) */
+    /** Opt-in ultra-tight 6-10px fingertip-only condensation micro-prints after lifting (default: false) */
     condensation?: boolean;
-    /** Fingertip condensation evaporation time constant tau in seconds (default: 0.58) */
+    /** Fingertip condensation evaporation time constant tau in seconds (default: 0.55) */
     condensationDecay?: number;
     /** Stick-slip drag shear strength between planted fingertips and flexing palm/wrist (default: 1.0) */
     dragShear?: number;
