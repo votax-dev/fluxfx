@@ -56,7 +56,7 @@ export interface FrostedHandOptions {
     pressBlur?: number;
     /** Shadow opacity while hovering behind glass (default: 0.62) */
     idleOpacity?: number;
-    /** Shadow opacity when pressed flat against glass (default: 0.97) */
+    /** Shadow opacity when pressed firmly against glass (default: 0.98) */
     pressOpacity?: number;
     /** 120Hz cursor spring stiffness (default: 140) */
     stiffness?: number;
@@ -92,9 +92,9 @@ export interface FrostedHandOptions {
     pressForce?: number;
     /** Optical frosted-glass per-pixel scattering depth multiplier (0.3–2.0, default: 1.0) */
     frostDepth?: number;
-    /** Opt-in ultra-tight 6-10px fingertip-only condensation micro-prints after lifting (default: false) */
+    /** Tight 5-fingertip + upper-thumb warm condensation imprint after lifting (default: true) */
     condensation?: boolean;
-    /** Fingertip condensation evaporation time constant tau in seconds (default: 0.55) */
+    /** Fingertip condensation evaporation time constant tau in seconds (default: 0.95) */
     condensationDecay?: number;
     /** Stick-slip drag shear strength between planted fingertips and flexing palm/wrist (default: 1.0) */
     dragShear?: number;
