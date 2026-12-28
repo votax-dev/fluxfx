@@ -72,6 +72,10 @@ export interface FrostedHandOptions {
     tone?: FrostedHandTone;
     /** Enable physical click-and-drag scrolling with momentum (default: true) */
     grabScroll?: boolean;
+    /** Automatically press and push the hand in 1:1 lockstep with wheel/trackpad scrolling, with lift & re-grip cycles (default: true) */
+    scrollPush?: boolean;
+    /** Max vertical hand push stroke in CSS pixels before lifting to re-grip (default: auto-scaled from size, ~75-115px) */
+    scrollStroke?: number;
     /** Render subtle frosted-glass satin grain sheen over the stage (default: true) */
     frostedOverlay?: boolean;
     /** Hide native OS cursor inside the frosted stage (default: false) */

@@ -833,6 +833,7 @@ export class FluxEngine {
             'memory',
             'watchTyping',
             'grabScroll',
+            'scrollPush',
             'frostedOverlay',
             'hideCursor',
             'invertSilhouette',
