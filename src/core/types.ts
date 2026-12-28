@@ -74,7 +74,7 @@ export interface FrostedHandOptions {
     grabScroll?: boolean;
     /** Automatically press and push the hand in 1:1 lockstep with wheel/trackpad scrolling, with lift & re-grip cycles (default: true) */
     scrollPush?: boolean;
-    /** Max vertical hand push stroke in CSS pixels before lifting to re-grip (default: auto-scaled from size, ~75-115px) */
+    /** Max vertical hand push stroke in CSS pixels before lifting to re-grip (default: auto-scaled from size, ~115-138px) */
     scrollStroke?: number;
     /** Render subtle frosted-glass satin grain sheen over the stage (default: true) */
     frostedOverlay?: boolean;
@@ -96,9 +96,9 @@ export interface FrostedHandOptions {
     pressForce?: number;
     /** Optical frosted-glass per-pixel scattering depth multiplier (0.3–2.0, default: 1.0) */
     frostDepth?: number;
-    /** Tight 5-fingertip + upper-thumb warm condensation imprint after lifting (default: true) */
+    /** Stationary-only tight 5-fingertip + upper-thumb warm condensation dots on hold/lift (default: true; suppressed during scrollPush & drags) */
     condensation?: boolean;
-    /** Fingertip condensation evaporation time constant tau in seconds (default: 0.95) */
+    /** Fingertip condensation evaporation time constant tau in seconds (default: 0.50) */
     condensationDecay?: number;
     /** Stick-slip drag shear strength between planted fingertips and flexing palm/wrist (default: 1.0) */
     dragShear?: number;
