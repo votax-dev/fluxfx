@@ -508,16 +508,17 @@ void main() {
      + texture(uPrevCond, vUv + vec2(0.0, texel.y)).r
      + texture(uPrevCond, vUv - vec2(0.0, texel.y)).r) * 0.05;
 
-  float nextCond = max(0.0, prev * uDecay - 0.0022);
+  float nextCond = max(0.0, prev * uDecay - 0.0028);
 
-  float stillFactor = smoothstep(380.0, 55.0, uDragSpeed);
-  if (uPress > 0.32 && uPresence > 0.1 && stillFactor > 0.05) {
+  // Strict stationary gate: deposit subtle fingertip dots ONLY when firmly pressed and nearly still (< 40 px/s)
+  float stillFactor = smoothstep(40.0, 8.0, uDragSpeed);
+  if (uPress > 0.35 && uPresence > 0.1 && stillFactor > 0.05) {
     vec2 fragPx = vec2(vUv.x * uResolution.x, (1.0 - vUv.y) * uResolution.y);
     vec2 huv = toHandUv(fragPx);
     if (huv.x > 0.02 && huv.x < 0.98 && huv.y > 0.02 && huv.y < 0.98) {
       vec3 s = textureLod(uHeightTex, huv, 0.35).rgb;
       float tipPad = s.b;
-      float stamp = smoothstep(0.32, 0.86, tipPad) * smoothstep(0.32, 0.92, uPress) * stillFactor * uPresence * 0.95;
+      float stamp = smoothstep(0.36, 0.88, tipPad) * smoothstep(0.35, 0.92, uPress) * stillFactor * uPresence * 0.92;
       nextCond = max(nextCond, stamp);
     }
   }
@@ -717,9 +718,9 @@ void main() {
   float handDensity = clamp(max(h1.x, h2.x) + min(h1.x, h2.x) * 0.14, 0.0, 0.985);
   float nearContact = clamp(max(h1.y, h2.y), 0.0, 1.0);
 
-  // Tight 5-fingertip + upper-thumb warm condensation imprint (0.12-0.155 peak opacity, zero palm smudge!)
+  // Stationary-only subtle 5-fingertip + upper-thumb warm condensation dots (<= 0.092 peak opacity, zero scroll streaks)
   float condVal = uUseCond > 0.5 ? texture(uCondTex, vUv).r : 0.0;
-  float condDensity = clamp(condVal * 0.15, 0.0, 0.155) * smoothstep(0.05, 0.28, condVal);
+  float condDensity = clamp(condVal * 0.092, 0.0, 0.095) * smoothstep(0.06, 0.30, condVal);
 
   // Subtle physical glass-push radial frost/grain tension ring under firm press (F > 0.3, CLS = 0)
   float tensionDensity = 0.0;
@@ -1364,7 +1365,7 @@ export const frostedHandEffect: FXPlugin = {
                 ? clamp(options.scrollStroke, 30, 220)
                 : 0;
         const getMaxStroke = () =>
-            scrollStrokeOpt > 0 ? scrollStrokeOpt : clamp(Math.round(size * 0.44), 75, 115);
+            scrollStrokeOpt > 0 ? scrollStrokeOpt : clamp(Math.round(size * 0.56), 115, 138);
         let frostedOverlay = options.frostedOverlay !== false;
         let hideCursor = options.hideCursor === true;
         let depthMapSrc = typeof options.depthMapSrc === 'string' ? options.depthMapSrc.trim() : '';
@@ -1379,10 +1380,10 @@ export const frostedHandEffect: FXPlugin = {
         let showWhenIdle = options.showWhenIdle !== false;
         let pressForce = typeof options.pressForce === 'number' ? clamp(options.pressForce, 0.3, 1.8) : 1.0;
         let frostDepth = typeof options.frostDepth === 'number' ? clamp(options.frostDepth, 0.3, 2.0) : 1.0;
-        // Tight 5-fingertip + upper-thumb warm condensation imprint ON by default (zero palm smudge, auto-sleeps!)
+        // Tight stationary-only 5-fingertip + upper-thumb condensation dots (<= 0.092 opacity, ~0.50s fade, zero scroll streaks)
         let condensation = options.condensation !== false;
         let condensationDecay =
-            typeof options.condensationDecay === 'number' ? clamp(options.condensationDecay, 0.25, 2.5) : 0.95;
+            typeof options.condensationDecay === 'number' ? clamp(options.condensationDecay, 0.25, 2.5) : 0.50;
         let dragShear = typeof options.dragShear === 'number' ? clamp(options.dragShear, 0, 2.0) : 1.0;
         let multiTouch = options.multiTouch !== false;
         const respectReducedMotion = options.respectReducedMotion ?? true;
@@ -1732,11 +1733,17 @@ export const frostedHandEffect: FXPlugin = {
             const renderHandY = isReducedMotion
                 ? curY
                 : clamp(curY + strokeY, -size * 0.22, boxHeight + size * 0.22);
-            const effCondDragSpeed = isGrabbing
-                ? dragSpeed
-                : isRegripping
-                    ? 520
-                    : Math.abs(wheelScrollVel) * 0.14;
+            const handTravelSpeed = Math.hypot(vx, vy + strokeVy);
+            const effectiveMotionSpeed = Math.max(isGrabbing ? dragSpeed : 0, handTravelSpeed);
+            const allowCondDeposit =
+                isPressed &&
+                targetPress > 0.5 &&
+                !scrollPushActive &&
+                !isRegripping &&
+                Math.abs(strokeY) < 1.5 &&
+                Math.abs(wheelScrollVel) < 10 &&
+                effectiveMotionSpeed < 40;
+            const effCondDragSpeed = allowCondDeposit ? effectiveMotionSpeed : 9999;
 
             renderer.render({
                 handX: curX + dodgeOffsetX,
@@ -2092,13 +2099,13 @@ export const frostedHandEffect: FXPlugin = {
                 (scrollDir > 0 && nextStroke <= -maxStroke) ||
                 (scrollDir < 0 && nextStroke >= maxStroke)
             ) {
-                // Reached realistic arm travel limit -> trigger organic lift, return glide & re-grip cycle
+                // Reached realistic arm travel limit -> ease into fluid lift, glide & re-grip without strobing faint
                 targetStrokeY = clamp(nextStroke, -maxStroke, maxStroke);
                 isRegripping = true;
                 regripTimer = 0;
                 regripDir = scrollDir;
                 regripCount++;
-                scrollPushPressTarget = 0.15;
+                scrollPushPressTarget = 0.36;
             } else {
                 targetStrokeY = clamp(nextStroke, -maxStroke, maxStroke);
             }
@@ -2243,17 +2250,27 @@ export const frostedHandEffect: FXPlugin = {
                     if (isRegripping) {
                         regripTimer += frameDt;
                         const maxStroke = getMaxStroke();
-                        if (regripTimer < 0.055) {
-                            // Phase A: lift cleanly off glass (leaving fingertip condensation at release point)
-                            scrollPushPressTarget = 0.14;
-                        } else if (regripTimer < 0.165) {
-                            // Phase B: spring arm smoothly to opposite start of stroke window (zero teleport!)
-                            scrollPushPressTarget = 0.14;
-                            targetStrokeY = regripDir > 0 ? maxStroke * 0.68 : -maxStroke * 0.68;
+                        if (regripTimer < 0.065) {
+                            // Phase A: soften contact smoothly (~0.36 instead of snapping faint)
+                            scrollPushPressTarget = 0.36;
+                        } else if (regripTimer < 0.195) {
+                            // Phase B: glide arm smoothly across the stroke window while staying visually present
+                            scrollPushPressTarget = 0.34;
+                            targetStrokeY = regripDir > 0 ? maxStroke * 0.62 : -maxStroke * 0.62;
+                        } else if (regripTimer < 0.255 && sinceScrollMs < 180) {
+                            // Phase C: ease back into full grip smoothly so continuous scroll never strobes
+                            const tRe = clamp((regripTimer - 0.195) / 0.060, 0, 1);
+                            const smoothRe = tRe * tRe * (3 - 2 * tRe);
+                            const targetGrip = clamp(
+                                0.86 + Math.min(Math.abs(wheelScrollVel) / 1400, 1) * 0.14,
+                                0.86,
+                                1.0
+                            );
+                            scrollPushPressTarget = lerp(0.34, targetGrip, smoothRe);
                         } else {
-                            // Phase C: re-grip onto glass if user is still scrolling, else settle
+                            // Phase D: resume 1:1 push stroke if user is still scrolling, else lift cleanly
                             isRegripping = false;
-                            if (sinceScrollMs < 170) {
+                            if (sinceScrollMs < 180) {
                                 scrollPushPressTarget = clamp(
                                     0.86 + Math.min(Math.abs(wheelScrollVel) / 1400, 1) * 0.14,
                                     0.86,
@@ -2265,8 +2282,8 @@ export const frostedHandEffect: FXPlugin = {
                                 targetStrokeY = 0;
                             }
                         }
-                    } else if (sinceScrollMs > 155) {
-                        // Scrolling stopped -> lift hand smoothly, leave fingertip condensation, spring back to cursor
+                    } else if (sinceScrollMs > 160) {
+                        // Scrolling stopped -> lift hand smoothly, spring back to cursor
                         scrollPushActive = false;
                         scrollPushPressTarget = 0;
                         targetStrokeY = 0;
@@ -2299,9 +2316,9 @@ export const frostedHandEffect: FXPlugin = {
                     curX += vx * dt;
                     curY += vy * dt;
 
-                    // Crisp 1:1 lockstep spring during active scroll-push; smooth elastic return on lift/re-grip/settle
-                    const strokeStiff = scrollPushActive && !isRegripping ? 520 : isRegripping ? 310 : 185;
-                    const strokeDamp = scrollPushActive && !isRegripping ? 44 : isRegripping ? 28 : 22;
+                    // Crisp 1:1 lockstep spring during active scroll-push; velvet-smooth elastic glide on re-grip/settle
+                    const strokeStiff = scrollPushActive && !isRegripping ? 520 : isRegripping ? 225 : 185;
+                    const strokeDamp = scrollPushActive && !isRegripping ? 44 : isRegripping ? 26 : 22;
                     const sAcc = strokeStiff * (targetStrokeY - strokeY) - strokeDamp * strokeVy;
                     strokeVy += sAcc * dt;
                     strokeY += strokeVy * dt;
@@ -2347,23 +2364,26 @@ export const frostedHandEffect: FXPlugin = {
                     recede += (targetRecede - recede) * (1 - Math.exp(-13 * dt));
                     dodgeOffsetX += (targetDodgeX - dodgeOffsetX) * (1 - Math.exp(-11 * dt));
 
-                    const pressStiff = scrollPushActive ? 340 : 260;
-                    const pressDamp = scrollPushActive ? 28 : 24;
+                    const pressStiff = scrollPushActive && !isRegripping ? 320 : 240;
+                    const pressDamp = scrollPushActive && !isRegripping ? 28 : 26;
                     const pressAccel = pressStiff * (effectivePressTarget - press) - pressDamp * pressVel;
                     pressVel += pressAccel * dt;
                     press = clamp(press + pressVel * dt, 0, 1);
 
-                    // Progressive hold-force ramp F (0 -> 1 over ~0.24-0.34s on manual hold; swift grip on scrollPush)
+                    // Progressive hold-force ramp F (0 -> 1 on manual hold; fluid grip/glide on scrollPush)
                     if (isPressed && targetPress > 0.5) {
                         const rampRate = 6.2;
                         holdPressure += (1 - holdPressure) * (1 - Math.exp(-rampRate * dt));
                     } else if (isPressed) {
                         holdPressure += (0.20 - holdPressure) * (1 - Math.exp(-8.0 * dt));
                     } else if (scrollPushActive && !isRegripping && scrollPushPressTarget > 0.5) {
-                        holdPressure += (scrollPushPressTarget - holdPressure) * (1 - Math.exp(-9.5 * dt));
+                        holdPressure += (scrollPushPressTarget - holdPressure) * (1 - Math.exp(-9.0 * dt));
+                    } else if (scrollPushActive && isRegripping) {
+                        // Ease gently to a soft mid-grip (~0.28) during re-grip glide instead of flashing to 0
+                        const regripHoldTarget = clamp(scrollPushPressTarget * 0.82, 0.26, 0.85);
+                        holdPressure += (regripHoldTarget - holdPressure) * (1 - Math.exp(-8.5 * dt));
                     } else {
-                        const decayRate = isRegripping ? 20.0 : 13.5;
-                        holdPressure += (0 - holdPressure) * (1 - Math.exp(-decayRate * dt));
+                        holdPressure += (0 - holdPressure) * (1 - Math.exp(-13.5 * dt));
                     }
 
                     presence += (targetPresence - presence) * (1 - Math.exp(-10 * dt));
@@ -2406,20 +2426,25 @@ export const frostedHandEffect: FXPlugin = {
                     0,
                     1.25
                 );
-                const effCondSpeed = isGrabbing
-                    ? dragSpeed
-                    : isRegripping
-                        ? 520
-                        : Math.abs(wheelScrollVel) * 0.14;
+                const handTravelSpeed = Math.hypot(vx, vy + strokeVy);
+                const effectiveMotionSpeed = Math.max(isGrabbing ? dragSpeed : 0, handTravelSpeed);
+                const allowCondDeposit =
+                    isPressed &&
+                    targetPress > 0.5 &&
+                    !scrollPushActive &&
+                    !isRegripping &&
+                    Math.abs(strokeY) < 1.5 &&
+                    Math.abs(wheelScrollVel) < 10 &&
+                    effectiveMotionSpeed < 40;
                 if (condensation) {
                     condensationEnergy = Math.max(
                         0,
-                        condensationEnergy * Math.exp(-frameDt / condensationDecay) - 0.0022
+                        condensationEnergy * Math.exp(-frameDt / condensationDecay) - 0.0028
                     );
-                    if (effForce > 0.32 && presence > 0.1 && effCondSpeed < 380) {
+                    if (allowCondDeposit && effForce > 0.35 && presence > 0.1) {
                         condensationEnergy = Math.max(
                             condensationEnergy,
-                            clamp((effForce - 0.32) / 0.60, 0, 1) * presence
+                            clamp((effForce - 0.35) / 0.58, 0, 1) * presence
                         );
                     }
                 } else {
