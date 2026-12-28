@@ -20,6 +20,7 @@ import type {
     FaceReactZoneInput,
     FaceReactZonesConfig,
     FrostedHandBlendMode,
+    FrostedHandTone,
     ImageFitMode,
     ImagePosition,
     LayerMode,
@@ -2108,36 +2109,44 @@ export interface FrostedHandProps extends React.HTMLAttributes<HTMLElement>, Dev
     stiffness?: number;
     /** 120Hz cursor spring damping (default: 18) */
     damping?: number;
-    /** Max velocity-coupled wrist tilt angle in deg (default: 18) */
+    /** Max elbow-anchored arm swing angle in deg (default: 28) */
     tilt?: number;
+    /** Max elbow-anchored IK arm swing angle in deg (default: 28) */
+    swingAngle?: number;
     /** CSS blend mode for live typography contrast inversion (default: 'difference') */
     blendMode?: FrostedHandBlendMode | string;
+    /** Optical tone grading: 'noir' | 'warm-skin' | 'ice' (default: 'noir') */
+    tone?: FrostedHandTone;
     /** Enable click-and-drag grab-to-scroll with momentum (default: true) */
     grabScroll?: boolean;
     /** Render subtle frosted-glass satin grain sheen (default: true) */
     frostedOverlay?: boolean;
     /** Hide native OS cursor inside the frosted stage (default: false) */
     hideCursor?: boolean;
-    /** Optional custom grayscale heightmap URL (1.0 = closest to glass, 0.0 = deep wrist) */
+    /** Optional grayscale heightmap URL for flat pressed hand (1.0 = glass contact, 0.0 = deep forearm) */
     depthMapSrc?: string;
+    /** Optional aligned grayscale heightmap URL for relaxed hover pose (morphs into depthMapSrc on press) */
+    relaxedDepthMapSrc?: string;
     /** Optional custom silhouette SVG/PNG URL */
     silhouetteSrc?: string;
     /** Auto-invert dark custom silhouettes in difference/exclusion mode (default: true) */
     invertSilhouette?: boolean;
     /** Built-in hand shadow color for 'normal' / 'multiply' blend modes (default: '#090b0f') */
     handColor?: string;
-    /** Keep the hand softly resting behind the glass before pointer hover (default: true) */
+    /** Keep the hand visibly resting behind the glass before pointer hover (default: true) */
     showWhenIdle?: boolean;
     /** Hertzian contact force multiplier (0.3–1.8, default: 1.0) */
     pressForce?: number;
     /** Optical frosted-glass scattering gradient multiplier (0.3–2.0, default: 1.0) */
     frostDepth?: number;
-    /** Enable warm evaporating condensation imprint FBO (default: true) */
+    /** Opt-in tight fingertip-only condensation imprint FBO (default: false) */
     condensation?: boolean;
-    /** Condensation evaporation time constant tau in seconds (default: 1.2) */
+    /** Fingertip condensation evaporation time constant tau in seconds (default: 0.58) */
     condensationDecay?: number;
     /** Stick-slip palm-vs-fingertip drag shear multiplier (default: 1.0) */
     dragShear?: number;
+    /** Spawn a mirrored second hand on dual-finger touch interaction (default: true) */
+    multiTouch?: boolean;
     respectReducedMotion?: boolean;
     disabled?: boolean;
 }
@@ -2145,18 +2154,21 @@ export interface FrostedHandProps extends React.HTMLAttributes<HTMLElement>, Dev
 export function FrostedHand({
     as = 'div',
     size = 230,
-    idleBlur = 16,
-    pressBlur = 2.1,
-    idleOpacity = 0.46,
-    pressOpacity = 0.94,
+    idleBlur = 11.5,
+    pressBlur = 1.4,
+    idleOpacity = 0.6,
+    pressOpacity = 0.96,
     stiffness = 140,
     damping = 18,
-    tilt = 16,
+    tilt,
+    swingAngle = 28,
     blendMode = 'difference',
+    tone = 'noir',
     grabScroll = true,
     frostedOverlay = true,
     hideCursor = false,
     depthMapSrc,
+    relaxedDepthMapSrc,
     silhouetteSrc,
     invertSilhouette = true,
     handColor = '#090b0f',
@@ -2164,8 +2176,9 @@ export function FrostedHand({
     pressForce = 1.0,
     frostDepth = 1.0,
     condensation = false,
-    condensationDecay = 0.65,
+    condensationDecay = 0.58,
     dragShear = 1.0,
+    multiTouch = true,
     respectReducedMotion = true,
     disabled = false,
     children,
@@ -2183,11 +2196,14 @@ export function FrostedHand({
             stiffness,
             damping,
             tilt,
+            swingAngle,
             blendMode,
+            tone,
             grabScroll,
             frostedOverlay,
             hideCursor,
             depthMapSrc,
+            relaxedDepthMapSrc,
             silhouetteSrc,
             invertSilhouette,
             handColor,
@@ -2197,6 +2213,7 @@ export function FrostedHand({
             condensation,
             condensationDecay,
             dragShear,
+            multiTouch,
             respectReducedMotion,
             ...deviceOpts,
         },

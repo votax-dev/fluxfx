@@ -838,6 +838,7 @@ export class FluxEngine {
             'invertSilhouette',
             'showWhenIdle',
             'condensation',
+            'multiTouch',
         ]);
         const stringProps = new Set([
             'text',
@@ -889,8 +890,10 @@ export class FluxEngine {
             'defer',
             'silhouetteSrc',
             'depthMapSrc',
+            'relaxedDepthMapSrc',
             'handColor',
             'blendMode',
+            'tone',
         ]);
         const listProps = new Set(['colors', 'lightColors', 'darkColors', 'scrollColors', 'frames', 'sources', 'devices']);
 

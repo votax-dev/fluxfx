@@ -40,6 +40,7 @@ const SECONDARY_TEXTURE_KEYS = [
     'talkSrc',
     'silhouetteSrc',
     'depthMapSrc',
+    'relaxedDepthMapSrc',
 ] as const;
 
 type IdleDeadlineLike = { didTimeout: boolean; timeRemaining: () => number };
