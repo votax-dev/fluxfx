@@ -4,7 +4,7 @@ title: pendulum — Damped Physical DOM Swing
 type: effect
 category: dom
 tags: [pendulum, swing, physics, spring-damper, dom, badge, hanging-element, reduced-motion]
-related: [effects-catalog, effect-tilt-3d, effect-scroll-path, usage-html, usage-react]
+related: [effects-catalog, effect-tilt-3d, usage-html, usage-react]
 ---
 
 # Pendulum

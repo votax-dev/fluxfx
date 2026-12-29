@@ -12,7 +12,7 @@ FluxFX ek reusable, zero-dependency, HTML-first front-end animation library hai 
 
 ## FluxFX Kya Hai
 
-FluxFX mein 16 built-in effects hain: 8 WebGL aur 8 DOM. DOM group mein pointer-driven effects (`tilt-3d`, `magnetic`, `pendulum`), scroll/story effects, aur media/card components shamil hain. Inhe HTML (`data-fx`), JavaScript API, React, Next.js aur Astro se use kar sakte hain.
+FluxFX mein 21 built-in effects hain: 10 WebGL2 shaders aur 11 zero-WebGL DOM motion primitives. DOM group mein pointer-driven effects (`tilt-3d`, `magnetic`, `pendulum`, `frosted-hand`), scroll/story effects, aur media/card components shamil hain. Inhe HTML (`data-fx`), HTMX, Alpine.js, JavaScript API, React, Next.js, Astro, aur WordPress se use kar sakte hain.
 
 ## Architecture: Plugin / Engine
 
@@ -40,7 +40,7 @@ DOM effects mein WebGL context nahi banta. `tilt-3d`, `magnetic`, aur `pendulum`
 
 - **Hero sections & visual identity:** Landing pages, SaaS hero banners, brand showcases (`aetheria`, `aurora`, `liquid-metal`, `ink`) ko static background ke bajay interactive experience banata hai — user cursor ghumaye ya click kare toh scene react karta hai.
 - **Micro-interactions:** Buttons (`magnetic`) aur feature/pricing/portfolio cards (`tilt-3d`) ko bina custom CSS/JS boilerplate ke tactile feel milta hai.
-- **Multi-surface:** Static/WordPress/vanilla HTML par `data-fx="..."` se zero-JS setup; React aur Next.js mein components ya `useFX()`.
+- **Multi-surface:** Static/WordPress/HTMX/Alpine/vanilla HTML par `data-fx="..."` se 0 lines of custom JS setup; React aur Next.js mein components ya `useFX()`.
 - **Production safety:** Viewport se bahar pause, `prefers-reduced-motion` respect, context loss handling, aur clean unmount.
 
 ## Kab Use Karein vs Kab Bachein

@@ -14,7 +14,7 @@ Use this skill for legacy code, deprecated/internal modules, upgrades, compatibi
 - The CDN/IIFE entry is a build artifact; `src/cdn.ts` auto-boots and default-exports the engine. Do not edit `dist/` directly.
 - Custom elements: `<flux-pendulum>` via `fluxfx/elements` / `defineFluxElements`.
 - Declarative scenes (`compileScene`/`mountScene`) are a PoC; do not treat them as a stable public contract without confirmation.
-- Older docs contain stale counts (7, 16, or 15 effects) and older API examples. Source/package/public docs (25 effects, 12 + 13) are authoritative.
+- Older docs contained stale counts (7, 16, 15, or 25 effects) and older API examples. Source/package/public docs (21 built-in effects: 10 WebGL2 + 11 DOM) are authoritative.
 
 ## Compatibility
 

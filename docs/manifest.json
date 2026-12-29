@@ -108,7 +108,7 @@
         "dye",
         "swirl",
         "splash",
-        "cursor-trails",
+        "fluid-trails",
         "simulation"
       ],
       "related": [
@@ -233,7 +233,7 @@
         "parallax",
         "lookbook",
         "showcase",
-        "zero-cpu",
+        "0-percent-idle-cpu",
         "focus-mode"
       ],
       "related": [

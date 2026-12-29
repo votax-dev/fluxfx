@@ -1,10 +1,10 @@
 # FluxFX
 
-> FluxFX is a zero-dependency TypeScript animation library with **10 WebGL2 shader effects** and **10 DOM motion effects** (**20 total**) for HTML, JavaScript, React, Next.js, and Astro. It renders visual effects only; it is not an AI model, agent framework, or AI API.
+> FluxFX is a zero-dependency, MIT-licensed WebGL2 & DOM animation library with **10 WebGL2 shader effects** and **11 DOM motion primitives** (**21 total**) for HTML, HTMX, Alpine.js, React, Next.js, Astro, and WordPress. Picks up where Native CSS stops — 120Hz springs, pointer physics, and WebGL2 shaders in 1 `data-fx` attribute (0 lines of custom JS to write). It renders visual effects only; it is not an AI model, agent framework, or AI API.
 
-Version: 0.1.9  
+Version: 0.1.10  
 Package: `@votax572002/fluxfx`  
-Repository: https://github.com/jagguCoder/fluxfx  
+Repository: https://github.com/votax-dev/fluxfx  
 Documentation: https://fluxfx.votax.website/  
 npm: https://www.npmjs.com/package/@votax572002/fluxfx
 
@@ -75,7 +75,7 @@ export function Hero() {
 
 In Next.js App Router, keep FluxFX usage in a Client Component. React components and `useFX` clean up on unmount and are designed to be StrictMode-safe.
 
-## Effects (20)
+## Effects (21)
 
 ### WebGL2 (10)
 
@@ -90,18 +90,19 @@ In Next.js App Router, keep FluxFX usage in a Client Component. React components
 - `face-react`: WebGL2 soft-body cheek pinch, 120Hz jelly recoil, subsurface blush, and 5-expression Face-Core morphing.
 - `starfield-warp`: procedural layered starfield with twinkle, warp, and scroll shift.
 
-### DOM (10)
+### DOM (11)
 
 - `tilt-3d`: pointer-tracked CSS 3D card tilt with optional glare and scale.
 - `pendulum`: 120Hz nonlinear physics swing & Hero Q&A Wipe with configurable anchor, gravity, slides, and badge.
 - `magnetic`: subtle cursor pull for CTAs and buttons.
 - `depth-carousel`: 3D curved character/card carousel with pointer parallax, focus zoom, and active index.
-- `motion-scrub`: universal 120Hz biomechanical gaze & 360° product video/sprite frame scrubber with `ImageBitmap` atlas pre-decode and idle sleep.
+- `motion-scrub`: universal 120Hz biomechanical gaze & 360° product video/sprite frame scrubber with `ImageBitmap` atlas pre-decode and 0% idle CPU when settled.
 - `card-stack`: scroll-driven sticky card stack with optional tabs, offsets, scale steps, and opacity steps.
 - `card-reveal`: hover/tap reveal panel and media slide.
 - `typewriter`: typing, scramble, and caret text effects.
 - `count-up`: animated numbers with locale, decimals, and duration options.
 - `flip-card`: 3D flip card on hover or click.
+- `frosted-hand`: behind-the-frosted-glass 3D hand with depth scattering, dual depth-map pose morphing, elbow IK, wheel scroll-push, and live contrast-flip typography.
 
 ## Local documentation coverage
 
@@ -121,7 +122,7 @@ Detailed local effect pages exist in `docs/effects/`:
 - [pendulum](effects/pendulum.md)
 - [tilt-3d](effects/tilt-3d.md)
 
-All 20 effects have interactive playgrounds on the public docs site, including:
+All 21 effects have interactive playgrounds on the public docs site, including:
 
 - [fracture-surface-reveal](https://fluxfx.votax.website/docs/effects/fracture-surface-reveal/)
 - [face-react](https://fluxfx.votax.website/docs/effects/face-react/)
@@ -130,6 +131,7 @@ All 20 effects have interactive playgrounds on the public docs site, including:
 - [typewriter](https://fluxfx.votax.website/docs/effects/typewriter/)
 - [count-up](https://fluxfx.votax.website/docs/effects/count-up/)
 - [flip-card](https://fluxfx.votax.website/docs/effects/flip-card/)
+- [frosted-hand](https://fluxfx.votax.website/docs/effects/frosted-hand/)
 
 The effect catalog currently describes 16 effects. When adding the missing local pages, update `effects/_catalog.md` and `manifest.json` together.
 

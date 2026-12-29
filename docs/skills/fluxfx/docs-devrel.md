@@ -12,12 +12,10 @@ Use this skill for documentation structure, `llms.txt`, manifest maintenance, RE
 The source code, TypeScript types, and public docs are authoritative. The local `docs/` tree is a snapshot:
 
 - 16 local effect pages exist.
-- The library/public site covers 25 effects: 12 WebGL2 + 13 DOM.
-- `README.md`, `docs/overview.md`, `docs/effects/_catalog.md`, `docs/reference/faq-troubleshooting.md`, and `docs/manifest.json` currently say 16 (8 + 8).
-- `docs/reference/known-issues.md` says 7 effects.
-- `package.json` says 25 (12 + 13).
+- The library/public site covers 21 built-in effects: 10 WebGL2 + 11 DOM.
+- Keep `README.md`, `package.json`, `docs/llms.txt`, and public docs synced to 21 built-in effects (10 WebGL2 + 11 DOM).
 
-Do not propagate stale counts. When adding the 9 missing local pages, update the catalog, manifest, `llms.txt`, and any summary pages together. The missing effects are `starfield-warp`, `smoke`, `fire-embers`, `warp-trails`, `card-reveal`, `typewriter`, `count-up`, `cursor-trail`, and `flip-card`.
+Do not propagate stale counts or removed effects. When adding new local pages, update the catalog, manifest, `llms.txt`, and summary pages together.
 
 ## Documentation map
 
@@ -40,13 +38,13 @@ Do not propagate stale counts. When adding the 9 missing local pages, update the
 - Start-here links and install command.
 - Package exports/entries.
 - Minimal HTML/React examples.
-- All 25 effects grouped 12 WebGL2 / 13 DOM, with accurate descriptions.
+- All 21 effects grouped 10 WebGL2 / 11 DOM, with accurate descriptions.
 - Local vs public documentation coverage; mark the 9 missing local pages clearly.
 - Engine/performance summary and `getStats()` highlights.
 - Agent-skill links (master router + focused guides).
 - Compatibility/careful-claims section: WebGL2, worker/fallback, performance targets not guarantees, reduced motion, no AI API, version/license check.
 
-Keep counts consistent: 12 + 13 = 25. Avoid 16, 15, 8 + 7, 8 + 8, or 7. Use relative links for local docs and absolute public URLs for the public site. Validate every link and effect name.
+Keep counts consistent: 10 + 11 = 21. Avoid stale counts. Use relative links for local docs and absolute public URLs for the public site. Validate every link and effect name.
 
 ## Manifest guidelines
 
@@ -99,7 +97,7 @@ Use clear H2/H3 structure because some manifests chunk by `##`. Keep code sample
 
 ## Docs QA checklist
 
-- Counts: 12 WebGL + 13 DOM = 25; local coverage explicitly stated.
+- Counts: 10 WebGL2 + 11 DOM = 21; local coverage explicitly stated.
 - Every local link, manifest path, code sample, and asset exists.
 - Effect names/props match source/types; no invented options/defaults.
 - Code samples compile conceptually and use correct APIs/elements (not selector strings where an element is required).
