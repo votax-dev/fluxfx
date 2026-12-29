@@ -2,7 +2,7 @@
 
 > FluxFX is a zero-dependency, MIT-licensed WebGL2 & DOM animation library with **10 WebGL2 shader effects** and **11 DOM motion primitives** (**21 total**) for HTML, HTMX, Alpine.js, React, Next.js, Astro, and WordPress. Picks up where Native CSS stops — 120Hz springs, pointer physics, and WebGL2 shaders in 1 `data-fx` attribute (0 lines of custom JS to write). It renders visual effects only; it is not an AI model, agent framework, or AI API.
 
-Version: 0.1.10  
+Version: 0.4.0  
 Package: `@votax572002/fluxfx`  
 Repository: https://github.com/votax-dev/fluxfx  
 Documentation: https://fluxfx.votax.website/  
@@ -32,24 +32,40 @@ React is an optional peer dependency (`>=18`). For React, install it separately 
 
 ## Package exports
 
-| Import | Purpose |
-| --- | --- |
-| `@votax572002/fluxfx` | Core engine, effects, `FluxFX` API, custom-effect factory |
-| `@votax572002/fluxfx/react` | React components and `useFX` |
-| `@votax572002/fluxfx/elements` | `<flux-pendulum>` custom element registration |
-| `@votax572002/fluxfx/astro` | SSR-safe Astro bootstrapper (`initFluxAstro`) |
-| `@votax572002/fluxfx/cdn` | `dist/fluxfx.min.js` IIFE CDN bundle |
+| Import | Measured Gzip | Purpose |
+| --- | --- | --- |
+| `@votax572002/fluxfx/loader` | `2.38 KB` | Smart auto-lazy loader (`dist/fluxfx-loader.min.js`) — splits DOM (`20.86 KB` gz, 0 WebGL) & WebGL2 (`43.30 KB` gz), `300px` `IntersectionObserver`, throttled `MutationObserver` + HTMX/Livewire/Astro auto-hydration & cleanup |
+| `@votax572002/fluxfx/core` | `9.70 KB` | Empty `FluxEngine` (zero eagerly registered effects, 0 KB WebGL2, `sideEffects: false`) |
+| `@votax572002/fluxfx/effects/*` | `0.97–19.05 KB` | All 21 individual tree-shakeable effect subpaths (`core + magnetic` = `8.46 KB` gz, `core + tilt-3d + magnetic` = `9.50 KB` gz, 0 KB WebGL2) |
+| `@votax572002/fluxfx/dom` | `49.96 KB` | Tree-shakeable DOM barrel (all 11 DOM primitives + `registerDomEffects()`, 0 KB `WebGLQuad`) |
+| `@votax572002/fluxfx/webgl` | `62.76 KB` | Tree-shakeable WebGL2 barrel (all 10 shaders + `WebGLQuad` + `createWebGLEffect` + `registerWebGLEffects()`) |
+| `@votax572002/fluxfx` | `118.54 KB` | Full core engine with all 21 effects pre-registered + built-in zero-leak `MutationObserver` & HTMX hooks |
+| `@votax572002/fluxfx/react` | `123.53 KB` | Typed React components for all 21 effects and `useFX` (`'use client'`) |
+| `@votax572002/fluxfx/elements` | `17.34 KB` | Standalone `<flux-pendulum>` custom element registration (DOM-only) |
+| `@votax572002/fluxfx/astro` | `118.60 KB` | SSR-safe Astro bootstrapper (`initFluxAstro`) |
+| `@votax572002/fluxfx/cdn` | `118.61 KB` | `dist/fluxfx.min.js` single-file IIFE CDN bundle |
 
-The CDN bundle auto-initializes `[data-fx]` elements on load. For plain HTML, include the script and mark containers with `data-fx`.
+For plain HTML, HTMX, Alpine.js, Livewire, or Astro islands, prefer `dist/fluxfx-loader.min.js` (`2.38 KB` gzipped). For Vite/Next.js/Astro minimal bundles, import `@votax572002/fluxfx/core` + `@votax572002/fluxfx/effects/*`.
 
-## Minimal HTML
+## Minimal HTML / HTMX / Alpine (0 lines of custom JS)
 
 ```html
 <section data-fx="aurora" data-fx-speed="1" style="min-height: 60vh">
   <h1>Interactive hero</h1>
 </section>
 
-<script src="https://cdn.jsdelivr.net/npm/@votax572002/fluxfx/dist/fluxfx.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/@votax572002/fluxfx/dist/fluxfx-loader.min.js"></script>
+```
+
+## Tree-Shaken Minimal Import (~8.5–9.5 KB gzip, 0 KB WebGL2)
+
+```ts
+import { FluxFX } from '@votax572002/fluxfx/core';
+import { magneticEffect } from '@votax572002/fluxfx/effects/magnetic';
+import { tilt3dEffect } from '@votax572002/fluxfx/effects/tilt-3d';
+
+FluxFX.register(magneticEffect).register(tilt3dEffect);
+FluxFX.init();
 ```
 
 Give WebGL containers a non-zero height. Keep content above the canvas when needed.

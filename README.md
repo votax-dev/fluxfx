@@ -22,7 +22,7 @@ React is an optional peer dependency (`>=18`). Install it separately when using 
 npm install react
 ```
 
-## Exact Measured Bundle Sizes (`v0.3.0`)
+## Exact Measured Bundle Sizes (`v0.4.0`)
 
 Measured automatically during `npm run build` (`scripts/report-sizes.mjs`, `gzip -c` level 6). Zero external runtime dependencies.
 

@@ -1,6 +1,6 @@
 ---
 name: fluxfx
-description: Use when implementing, reviewing, debugging, or documenting FluxFX (@votax572002/fluxfx) v0.1.10. Routes to focused skills for rendering, creative direction, API DX, performance QA, docs/devrel, legacy maintenance, and 2027 planning. FluxFX is a 21-effect WebGL2/DOM animation library, not an AI API.
+description: Use when implementing, reviewing, debugging, or documenting FluxFX (@votax572002/fluxfx) v0.4.0. Routes to focused skills for rendering, creative direction, API DX, performance QA, docs/devrel, legacy maintenance, and 2027 planning. FluxFX is a 21-effect WebGL2/DOM animation library with 2.38 KB auto-lazy loader and tree-shakeable /core + /effects/* subpaths, not an AI API.
 ---
 
 # FluxFX Master Router
@@ -9,11 +9,13 @@ Use this file as the entry point for any FluxFX task. Identify the task, read th
 
 ## Library facts
 
-- Package: `@votax572002/fluxfx`, version `0.1.10`.
+- Package: `@votax572002/fluxfx`, version `0.4.0` (100% MIT licensed).
 - 21 built-in effects: **10 WebGL2** + **11 zero-WebGL DOM**.
-- Package entries: `.`, `./react`, `./elements`, `./astro`, and `./cdn` (`dist/fluxfx.min.js`).
+- Package entries: `.`, `./core`, `./dom`, `./webgl`, `./effects/*`, `./loader` (`dist/fluxfx-loader.min.js`, `2.38 KB` gzip), `./chunks/*`, `./react`, `./elements`, `./astro`, and `./cdn` (`dist/fluxfx.min.js`).
+- Tree-shaking: `/core` + `/effects/magnetic` bundles to `8.46 KB` gzip (`0 KB` WebGL2); `/core` + `tilt-3d` + `magnetic` = `9.50 KB` gzip.
+- Zero-config dynamic DOM: built-in throttled `MutationObserver` + `htmx:afterSwap`, `htmx:afterSettle`, `livewire:navigated`, `astro:before-swap`, and `astro:page-load` with automatic disconnected-node cleanup (`pruneDisconnected()`).
 - React is an optional peer dependency (`>=18`).
-- Zero runtime dependencies, `sideEffects: false`.
+- Zero external runtime dependencies; all subpath entries (`/core`, `/dom`, `/webgl`, `/effects/*`) are side-effect-free.
 - FluxFX renders visual effects only. It is not an AI model, agent framework, or AI API. Images, sprites, and videos are supplied by the developer.
 
 ### Effects (21)
