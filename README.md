@@ -22,19 +22,35 @@ React is an optional peer dependency (`>=18`). Install it separately when using 
 npm install react
 ```
 
-## Exact Measured Bundle Sizes (`v0.1.10`)
+## Exact Measured Bundle Sizes (`v0.3.0`)
 
 Measured automatically during `npm run build` (`scripts/report-sizes.mjs`, `gzip -c` level 6). Zero external runtime dependencies.
 
 | Entry Point / Target | Output File(s) | Minified | Gzipped | Scope |
 | :--- | :--- | ---: | ---: | :--- |
 | **Smart Auto-Lazy Loader (`@votax572002/fluxfx/loader`)** | `dist/fluxfx-loader.min.js` | `5.88 KB` | **`2.38 KB`** | Scans `[data-fx]`, `300px` `IntersectionObserver`, throttled `MutationObserver` + HTMX/Livewire/Astro hooks |
-| **Lazy DOM Physics Chunk** *(0 KB WebGL2)* | `dist/chunks/fluxfx-dom.js` (+ engine core) | `64.73 KB` | **`20.86 KB`** | DOM-only pages (`23.24 KB` gz w/ loader) — **never downloads WebGL2** |
-| **Lazy WebGL2 Core Chunk** | `dist/chunks/fluxfx-webgl.js` (+ core & `WebGLQuad`) | `165.16 KB` | **`43.30 KB`** | Base shaders + `WebGLQuad` (`45.68 KB` gz w/ loader) |
-| **Lazy Offscreen Heavy Shaders** | `dist/chunks/fx-{fracture-surface-reveal,brush-reveal,face-react}.js` | `18.2–39.7 KB` | **`5.71–14.37 KB`** | Fetched individually only when approaching within `300px` of viewport |
+| **Tree-Shaken Core + 1–2 DOM Effects** *(esbuild verified)* | `@votax572002/fluxfx/core` + `/effects/magnetic` (+ `tilt-3d`) | `26.2–29.9 KB` | **`8.46–9.50 KB`** | Bundler-shaken app output (`0 KB` WebGL2; `/core` alone: `9.70 KB` gz, `magnetic`: `0.97 KB` gz, `tilt-3d`: `1.52 KB` gz) |
+| **Lazy DOM Physics Chunk** *(0 KB WebGL2)* | `dist/chunks/fluxfx-dom.js` (+ engine core) | `64.73 KB` | **`20.86 KB`** | DOM-only pages via Smart Loader (`23.24 KB` gz w/ loader) — **never downloads WebGL2** |
+| **Lazy WebGL2 Core Chunk** | `dist/chunks/fluxfx-webgl.js` (+ core & `WebGLQuad`) | `165.16 KB` | **`43.30 KB`** | Base shaders + `WebGLQuad` (`45.68 KB` gz w/ loader); heavy shaders fetch at `5.71–14.37 KB` gz |
+| **Tree-Shakeable Category Barrels** | `@votax572002/fluxfx/dom` / `@votax572002/fluxfx/webgl` | `155.6 / 233.1 KB` | **`49.96 / 62.76 KB`** | Un-shaken full DOM (11) / WebGL2 (10) barrels; named imports tree-shake unused effects (`sideEffects: false`) |
 | **Custom Element (`@votax572002/fluxfx/elements`)** | `dist/elements.js` | `54.11 KB` | **`17.34 KB`** | Standalone `<flux-pendulum>` DOM Web Component |
 | **Full Core / CDN / Astro** | `dist/index.js`, `dist/fluxfx.min.js`, `dist/astro.js` | `405.5–405.8 KB` | **`118.5–118.6 KB`** | All 21 effects (10 WebGL2 + 11 DOM) + built-in zero-leak observer |
 | **Full React Entry (`@votax572002/fluxfx/react`)** | `dist/react.js` | `423.93 KB` | **`123.53 KB`** | Typed components for all 21 effects + `useFX` (`'use client'`) |
+
+## Tree-Shaking / Minimal Bundle Import (~8.5–9.5 KB gzip)
+
+For Vite, Next.js, and Astro apps that only need 1–2 effects, import the empty core engine (`@votax572002/fluxfx/core`) plus individual effect subpaths (`@votax572002/fluxfx/effects/*`) instead of the full barrel. Your bundler ships **0 KB of WebGL2** for DOM-only effects:
+
+```ts
+import { FluxFX } from '@votax572002/fluxfx/core';
+import { magneticEffect } from '@votax572002/fluxfx/effects/magnetic';
+import { tilt3dEffect } from '@votax572002/fluxfx/effects/tilt-3d';
+
+FluxFX.register(magneticEffect).register(tilt3dEffect);
+FluxFX.init(); // ~9.50 KB gzipped total (0 KB WebGL2)
+```
+
+You can also import named plugins directly from `@votax572002/fluxfx/dom` or `@votax572002/fluxfx/webgl` — unused effects tree-shake out automatically.
 
 ## Quick start: HTML, HTMX & Alpine.js (2.38 KB Smart Auto-Lazy Loader)
 
