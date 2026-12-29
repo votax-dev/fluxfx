@@ -114,7 +114,7 @@ registerLoader('starfield-warp', async () => {
     registerPlugin(starfieldWarpEffect);
 });
 
-// ── 10 DOM Effects (zero WebGL dependency) ──
+// ── 11 DOM & Hybrid Effects (zero WebGLQuad engine dependency) ──
 registerLoader('tilt-3d', async () => {
     const { tilt3dEffect } = await import('./effects/dom/tilt3d');
     registerPlugin(tilt3dEffect);
@@ -493,6 +493,7 @@ export function bootDeferred(root: ParentNode = document): void {
 }
 
 let domObserver: MutationObserver | null = null;
+let ajaxHooksBound = false;
 let pendingRoots = new Set<HTMLElement>();
 let mutationTimer = 0;
 
@@ -549,6 +550,61 @@ export function autoObserve(): void {
     });
 
     domObserver.observe(document.body, { childList: true, subtree: true });
+
+    // Bind HTMX, Livewire, Bricks AJAX, Elementor Popups, FacetWP & WooCommerce fragment hooks once
+    if (!ajaxHooksBound) {
+        ajaxHooksBound = true;
+
+        const hydrateSwap = (evt: Event) => {
+            const detail = (evt as CustomEvent<{ target?: HTMLElement; elt?: HTMLElement }>).detail;
+            const target =
+                (detail?.target instanceof HTMLElement && detail.target) ||
+                (detail?.elt instanceof HTMLElement && detail.elt) ||
+                (evt.target instanceof HTMLElement && evt.target) ||
+                document.body;
+            engine.pruneDisconnected();
+            if (target && target.isConnected) {
+                void scanLazy(target);
+            }
+        };
+
+        const docEvents = [
+            'htmx:afterSwap',
+            'htmx:afterSettle',
+            'livewire:navigated',
+            'astro:page-load',
+            'facetwp-loaded',
+            'wpfAjaxSuccess',
+            'jet-engine/listing/ajax-loaded',
+            'yith-wcan-ajax-filtered',
+            'bricks/ajax/end',
+            'bricks/ajax/pagination/completed',
+            'bricks/ajax/load_page/completed',
+            'elementor/popup/show',
+            'wc_fragments_refreshed',
+        ];
+        for (let i = 0; i < docEvents.length; i++) {
+            document.addEventListener(docEvents[i], hydrateSwap);
+        }
+
+        // Support jQuery-dispatched WordPress events (WooCommerce, FacetWP, Elementor Popups, JetEngine)
+        const jq = (window as unknown as {
+            jQuery?: (el: Document) => { on?: (events: string, fn: () => void) => void };
+        }).jQuery;
+        if (typeof jq === 'function') {
+            try {
+                jq(document).on?.(
+                    'facetwp-loaded wc_fragments_refreshed updated_wc_div yith-wcan-ajax-filtered jet-engine/listing/ajax-loaded elementor/popup/show',
+                    () => {
+                        engine.pruneDisconnected();
+                        void scanLazy(document);
+                    }
+                );
+            } catch {
+                // ignore third-party jQuery conflicts
+            }
+        }
+    }
 }
 
 function applyBudgetFromConfig(): void {
