@@ -9,7 +9,7 @@ Use this skill for roadmap/planning conversations, speculative capabilities, 202
 
 ## Purpose
 
-Help answer: what should FluxFX explore toward 2027, what evidence would justify it, and what should it deliberately not do? The library’s current identity is a zero-dependency, HTML-first WebGL2/DOM animation engine with 25 effects, framework integrations, and a strong focus on performance/cleanup. Future work should extend that identity rather than scatter into unrelated tooling.
+Help answer: what should FluxFX explore toward 2027, what evidence would justify it, and what should it deliberately not do? The library’s current identity is a zero-dependency, HTML-first WebGL2/DOM animation engine with 21 built-in effects (10 WebGL2 + 11 DOM), framework integrations, and a strong focus on performance/cleanup. Future work should extend that identity rather than scatter into unrelated tooling.
 
 ## 2027 themes
 

@@ -27,11 +27,11 @@ type FXPlugin = {
 
 ## WebGL2 effect map
 
-The 12 WebGL2 effects are:
+The 10 WebGL2 effects are:
 
-`aurora`, `liquid-metal`, `spotlight`, `fluid`, `ink`, `aetheria`, `prism-3d`, `brush-reveal`, `starfield-warp`, `smoke`, `fire-embers`, `warp-trails`.
+`aurora`, `liquid-metal`, `fluid`, `ink`, `aetheria`, `prism-3d`, `brush-reveal`, `fracture-surface-reveal`, `face-react`, `starfield-warp`.
 
-Most built-ins are created with `createWebGLEffect` in `src/effects/webgl/factory.ts`. `brush-reveal` uses a custom FBO plugin, and `starfield-warp`, `smoke`, `fire-embers`, and `warp-trails` are registered from `patterns.ts` / `feedback.ts`.
+Most built-ins are created with `createWebGLEffect` in `src/effects/webgl/factory.ts`. `brush-reveal`, `fracture-surface-reveal`, and `face-react` use custom FBO/WebGL2 plugins, and `starfield-warp` is registered from `patterns.ts`.
 
 ## Rendering pipeline
 
@@ -66,7 +66,7 @@ Use `resolveEffectColors` and `resolveBgUniforms` from the factory for consisten
 
 ## Feedback / ping-pong rendering
 
-Effects such as `fluid`, `ink`, `aetheria`, `smoke`, `fire-embers`, and `warp-trails` use a previous-frame texture plus a display pass. `brush-reveal` uses a custom dual-image FBO flow.
+Effects such as `fluid`, `ink`, `aetheria`, `brush-reveal`, and `fracture-surface-reveal` use a previous-frame texture plus a display pass.
 
 Checklist:
 

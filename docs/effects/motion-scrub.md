@@ -4,7 +4,7 @@ title: motion-scrub — Cursor & Scroll Optimized Video / Sprite Frame Scrubbing
 type: effect
 category: dom
 tags: [motion-scrub, video-scrub, sprite-sheet, cursor-tracking, scroll-scrub, character-hero, atlas-cache, imagebitmap, ai-prompts, google-flow, higgsfield]
-related: [effects-catalog, effect-scroll-path, effect-brush-reveal, effect-depth-carousel, usage-html, usage-react]
+related: [effects-catalog, effect-brush-reveal, effect-depth-carousel, usage-html, usage-react]
 ---
 
 # motion-scrub
@@ -22,7 +22,7 @@ Normal `<video>.currentTime = ...` scrubbing har mouse move par browser video de
 1. **Auto Frame Atlas Cache (`mode="auto"` / `"atlas"`):** Background mein `videoSrc` ke evenly-spaced frames (`frameCount`, default `48`) ko hardware-accelerated `ImageBitmap` cache mein extract karta hai (memory-safe `maxCacheWidth` cap ke saath). Ek baar cache ready hone par `<video>` decoder release ho jaata hai aur har cursor movement `< 0.2ms` mein `<canvas>` par exact frame draw karta hai.
 2. **Instant Preview + CORS Fallback:** Jab tak atlas background mein decode hota hai, resting `idlePosition` frame turant dikhta hai. Agar kisi external CDN par CORS headers nahi hain, to engine bina crash hue automatically seek-queued `<video>` scrub mode par switch ho jaata hai.
 3. **One-Time Chroma Keying (`chromaKey`):** Agar aapke AI video ke peeche solid `#00FF00` green screen ya `#FFFFFF` white studio backdrop hai, to `chromaKey` atlas build karte waqt **sirf ek baar** background strip kar deta hai — runtime par `0%` extra GPU/CPU cost!
-4. **Zero-CPU Idle Sleep (`isIdle`):** Jab pointer ruk jaata hai aur exponential damping target frame par settle ho jaati hai, `FluxEngine` ticker loop ko sleep mode (`0%` CPU) par daal deta hai.
+4. **0% Idle CPU Sleep (`isIdle`):** Jab pointer ruk jaata hai aur exponential damping target frame par settle ho jaati hai, `FluxEngine` ticker loop ko sleep mode (`0%` CPU) par daal deta hai.
 
 ## motion-scrub Quick Facts
 

@@ -23,7 +23,7 @@ A single strong hero effect usually beats many small effects scattered across th
 
 ### Atmospheric / backdrop
 
-`aurora`, `liquid-metal`, `spotlight`, `starfield-warp`, `smoke`, `fire-embers`, `warp-trails`, `prism-3d`.
+`aurora`, `liquid-metal`, `starfield-warp`, `prism-3d`.
 
 Use for hero backdrops, product stages, brand moments, and immersive sections. Keep text/UI above the canvas and ensure contrast.
 
@@ -35,25 +35,25 @@ Use for tactile, artistic, or interactive brand moments. These are heavier; pref
 
 ### Image reveal
 
-`brush-reveal`.
+`brush-reveal`, `fracture-surface-reveal`.
 
 Use for before/after, X-ray, portrait, or dual-image stories. Supply intentional base/reveal images, not random decorations.
 
 ### Cursor / tactile UI
 
-`tilt-3d`, `magnetic`, `cursor-trail`, `flip-card`.
+`tilt-3d`, `magnetic`, `flip-card`, `card-reveal`, `frosted-hand`.
 
 Use for CTAs, cards, controls, and micro-feedback. Avoid combining `tilt-3d` and `magnetic` on one element; use parent/child.
 
 ### Scroll / storytelling
 
-`scroll-path`, `card-stack`, `depth-carousel`.
+`card-stack`, `depth-carousel`, `pendulum`.
 
 Use for narrative journeys, lookbooks, and stacked-card sections. Respect reduced motion and provide readable static content.
 
 ### Media / character
 
-`motion-scrub`, `gaze-avatar`.
+`motion-scrub`, `face-react`.
 
 Use for character/mascot heroes, product turntables, or cursor-tracked stories. Plan media production, file size, CORS, loop behavior, and fallback.
 

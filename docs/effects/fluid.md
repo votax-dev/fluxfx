@@ -3,7 +3,7 @@ id: effect-fluid
 title: fluid — WebGL2 Interactive Fluid Simulation
 type: effect
 category: webgl
-tags: [fluid, webgl2, ping-pong, fbo, dye, swirl, splash, cursor-trails, simulation]
+tags: [fluid, webgl2, ping-pong, fbo, dye, swirl, splash, fluid-trails, simulation]
 related: [effects-catalog, effect-ink, effect-aetheria, usage-html]
 ---
 

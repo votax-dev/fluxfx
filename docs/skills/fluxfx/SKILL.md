@@ -1,6 +1,6 @@
 ---
 name: fluxfx
-description: Use when implementing, reviewing, debugging, or documenting FluxFX (@votax572002/fluxfx) v0.1.9. Routes to focused skills for rendering, creative direction, API DX, performance QA, docs/devrel, legacy maintenance, and 2027 planning. FluxFX is a 20-effect WebGL2/DOM animation library, not an AI API.
+description: Use when implementing, reviewing, debugging, or documenting FluxFX (@votax572002/fluxfx) v0.1.10. Routes to focused skills for rendering, creative direction, API DX, performance QA, docs/devrel, legacy maintenance, and 2027 planning. FluxFX is a 21-effect WebGL2/DOM animation library, not an AI API.
 ---
 
 # FluxFX Master Router
@@ -9,20 +9,20 @@ Use this file as the entry point for any FluxFX task. Identify the task, read th
 
 ## Library facts
 
-- Package: `@votax572002/fluxfx`, version `0.1.9`.
-- 20 built-in effects: **10 WebGL2** + **10 zero-WebGL DOM**.
+- Package: `@votax572002/fluxfx`, version `0.1.10`.
+- 21 built-in effects: **10 WebGL2** + **11 zero-WebGL DOM**.
 - Package entries: `.`, `./react`, `./elements`, `./astro`, and `./cdn` (`dist/fluxfx.min.js`).
 - React is an optional peer dependency (`>=18`).
 - Zero runtime dependencies, `sideEffects: false`.
 - FluxFX renders visual effects only. It is not an AI model, agent framework, or AI API. Images, sprites, and videos are supplied by the developer.
 
-### Effects (20)
+### Effects (21)
 
 WebGL2 (10): `aurora`, `liquid-metal`, `fluid`, `ink`, `aetheria`, `prism-3d`, `brush-reveal`, `fracture-surface-reveal`, `face-react`, `starfield-warp`.
 
-DOM (10): `tilt-3d`, `pendulum`, `magnetic`, `depth-carousel`, `motion-scrub`, `card-stack`, `card-reveal`, `typewriter`, `count-up`, `flip-card`.
+DOM (11): `tilt-3d`, `pendulum`, `magnetic`, `depth-carousel`, `motion-scrub`, `card-stack`, `card-reveal`, `typewriter`, `count-up`, `flip-card`, `frosted-hand`.
 
-`src/index.ts` registers 19 effect plugins directly, plus `patternEffects` (`starfield-warp`).
+`src/index.ts` registers 20 effect plugins directly, plus `patternEffects` (`starfield-warp`).
 
 ## Routing
 
@@ -62,10 +62,10 @@ If multiple skills apply, start with [library-api-dx.md](library-api-dx.md) for 
 
 ## Documentation coverage
 
-The library and public docs site cover **20 built-in effects** (**10 WebGL2** + **10 DOM**).
+The library and public docs site cover **21 built-in effects** (**10 WebGL2** + **11 DOM**).
 
 - WebGL2 (10): `aetheria`, `aurora`, `brush-reveal`, `face-react`, `fluid`, `fracture-surface-reveal`, `ink`, `liquid-metal`, `prism-3d`, `starfield-warp`.
-- DOM (10): `card-reveal`, `card-stack`, `count-up`, `depth-carousel`, `flip-card`, `magnetic`, `motion-scrub`, `pendulum`, `tilt-3d`, `typewriter`.
+- DOM (11): `card-reveal`, `card-stack`, `count-up`, `depth-carousel`, `flip-card`, `frosted-hand`, `magnetic`, `motion-scrub`, `pendulum`, `tilt-3d`, `typewriter`.
 
 ## File map
 
@@ -90,7 +90,7 @@ The library and public docs site cover **20 built-in effects** (**10 WebGL2** + 
 
 - Public docs: https://fluxfx.votax.website/
 - Effect gallery: https://fluxfx.votax.website/docs/effects/
-- Repository: https://github.com/jagguCoder/fluxfx
+- Repository: https://github.com/votax-dev/fluxfx
 - npm: https://www.npmjs.com/package/@votax572002/fluxfx
 - Machine-readable docs: [../../llms.txt](../../llms.txt)
 - Manifest: [../../manifest.json](../../manifest.json)

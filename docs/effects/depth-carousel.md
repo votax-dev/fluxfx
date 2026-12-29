@@ -3,8 +3,8 @@ id: effect-depth-carousel
 title: depth-carousel — DOM 3D Perspective Character & Card Carousel
 type: effect
 category: dom
-tags: [depth-carousel, dom, 3d, carousel, parallax, lookbook, showcase, zero-cpu, focus-mode]
-related: [effects-catalog, effect-spotlight, effect-tilt-3d, usage-html, usage-react]
+tags: [depth-carousel, dom, 3d, carousel, parallax, lookbook, showcase, 0-percent-idle-cpu, focus-mode]
+related: [effects-catalog, effect-aurora, effect-tilt-3d, usage-html, usage-react]
 ---
 
 # depth-carousel
@@ -15,8 +15,8 @@ related: [effects-catalog, effect-spotlight, effect-tilt-3d, usage-html, usage-r
 
 ## depth-carousel Kaise Optimized Rehta Hai
 
-- **Zero-CPU Idle Sleep:** `Ticker` ke `isIdle()` hook ki wajah se jab carousel apni target position par settle ho jaata hai, CPU usage `0%` ho jaata hai.
-- **No WebGL Context:** Yeh pure CSS 3D GPU transforms use karta hai, isliye peeche chal rahe `<Spotlight/>` ya `<Aurora/>` ke saath sirf 1 WebGL context mein poora experience chalta hai.
+- **0% Idle CPU Sleep:** `Ticker` ke `isIdle()` hook ki wajah se jab carousel apni target position par settle ho jaata hai, CPU usage `0%` ho jaata hai.
+- **No WebGL Context:** Yeh pure CSS 3D GPU transforms use karta hai, isliye peeche chal rahe `<Aurora/>` ke saath sirf 1 WebGL context mein poora experience chalta hai.
 
 ## depth-carousel Quick Facts
 
