@@ -62,7 +62,7 @@ export {
 };
 export type { FluxPreloadAsset } from './core/lcp';
 export type { FluxScene, SceneEffect, SceneEffectName, SceneOperation } from './core/scene';
-export type { FluxStats } from './core/Engine';
+export type { AutoObserveOptions, FluxStats, InitOptions } from './core/Engine';
 export { WebGLQuad } from './core/webGLQuad';
 export { createWebGLEffect } from './effects/webgl/factory';
 export type { WebGLEffectConfig } from './effects/webgl/factory';

@@ -51,6 +51,16 @@ interface ActiveEntry {
     destroy: () => void;
 }
 
+export interface AutoObserveOptions {
+    root?: HTMLElement;
+    throttleMs?: number;
+}
+
+export interface InitOptions {
+    observe?: boolean;
+    throttleMs?: number;
+}
+
 export interface FluxStats {
     mounted: number;
     deferred: number;
@@ -79,6 +89,7 @@ export class FluxEngine {
     private removeVisibilitySub: (() => void) | null = null;
     private hasResizeListener = false;
     private resizeRaf = 0;
+    private autoObserveStop: (() => void) | null = null;
 
     private isDeviceAllowed(options: FXOptions): boolean {
         if (typeof window === 'undefined') return true;
@@ -670,12 +681,21 @@ export class FluxEngine {
 
     private pendingInitRoots = new Set<ParentNode>();
     private domContentLoadedBound = false;
+    private pendingAutoObserve: AutoObserveOptions | null = null;
 
-    public init(root?: ParentNode): void {
+    public init(root?: ParentNode, options?: InitOptions): void {
         if (typeof document === 'undefined') return;
         const target = root ?? document;
+        const shouldObserve = options?.observe !== false;
+
         if (document.readyState === 'loading') {
             this.pendingInitRoots.add(target);
+            if (shouldObserve) {
+                this.pendingAutoObserve = {
+                    root: target instanceof HTMLElement ? target : undefined,
+                    throttleMs: options?.throttleMs,
+                };
+            }
             if (!this.domContentLoadedBound) {
                 this.domContentLoadedBound = true;
                 document.addEventListener(
@@ -685,13 +705,189 @@ export class FluxEngine {
                         const roots = Array.from(this.pendingInitRoots);
                         this.pendingInitRoots.clear();
                         roots.forEach((r) => this.scan(r));
+                        if (this.pendingAutoObserve) {
+                            const obsOpts = this.pendingAutoObserve;
+                            this.pendingAutoObserve = null;
+                            this.startAutoObserve(obsOpts);
+                        }
                     },
                     { once: true }
                 );
             }
         } else {
             this.scan(target);
+            if (shouldObserve) {
+                this.startAutoObserve({
+                    root: target instanceof HTMLElement ? target : undefined,
+                    throttleMs: options?.throttleMs,
+                });
+            }
         }
+    }
+
+    /**
+     * Destroys all mounted effects on `root` and any descendants inside `root`.
+     * Prevents WebGL context and listener leaks when fragments are removed from the DOM.
+     */
+    public destroyElement(root: HTMLElement): number {
+        if (!root) return 0;
+        let count = 0;
+        const entries = Array.from(this.activeSet);
+        for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            if (entry.el === root || root.contains(entry.el)) {
+                entry.destroy();
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * Destroys any mounted effects whose target elements are no longer connected to the DOM.
+     * Safe for node moves/reparenting because moved nodes remain `isConnected === true`.
+     */
+    public pruneDisconnected(): number {
+        let count = 0;
+        const entries = Array.from(this.activeSet);
+        for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            if (!entry.el.isConnected) {
+                entry.destroy();
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * Starts a lightweight throttled MutationObserver + HTMX / Livewire / Astro lifecycle
+     * listener so dynamically swapped HTML auto-hydrates `[data-fx]` nodes and cleans up
+     * removed nodes automatically without manual refresh calls.
+     */
+    public startAutoObserve(options: AutoObserveOptions = {}): () => void {
+        if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
+            return () => {};
+        }
+        if (this.autoObserveStop) return this.autoObserveStop;
+
+        const targetRoot = options.root ?? document.body ?? document.documentElement;
+        if (!targetRoot) return () => {};
+
+        const throttleMs =
+            typeof options.throttleMs === 'number' && options.throttleMs >= 16
+                ? options.throttleMs
+                : 60;
+
+        const pendingAdded = new Set<HTMLElement>();
+        let needsPrune = false;
+        let timer = 0;
+
+        const flush = () => {
+            timer = 0;
+            if (needsPrune) {
+                needsPrune = false;
+                this.pruneDisconnected();
+            }
+            if (pendingAdded.size > 0) {
+                const batch = Array.from(pendingAdded);
+                pendingAdded.clear();
+                for (let i = 0; i < batch.length; i++) {
+                    const node = batch[i];
+                    if (node.isConnected) {
+                        this.scan(node);
+                    }
+                }
+            }
+        };
+
+        const scheduleFlush = () => {
+            if (timer) return;
+            timer = window.setTimeout(flush, throttleMs);
+        };
+
+        const observer = new MutationObserver((mutations) => {
+            let dirty = false;
+            for (let i = 0; i < mutations.length; i++) {
+                const m = mutations[i];
+                if (m.type !== 'childList') continue;
+
+                if (m.removedNodes.length > 0 && this.activeSet.size > 0) {
+                    needsPrune = true;
+                    dirty = true;
+                }
+
+                for (let j = 0; j < m.addedNodes.length; j++) {
+                    const n = m.addedNodes[j];
+                    if (n.nodeType !== 1) continue;
+                    const el = n as HTMLElement;
+                    if (el.hasAttribute('data-fx') || el.querySelector('[data-fx]')) {
+                        pendingAdded.add(el);
+                        dirty = true;
+                    }
+                }
+            }
+            if (dirty) scheduleFlush();
+        });
+
+        observer.observe(targetRoot, { childList: true, subtree: true });
+
+        const onHtmxSwap = (evt: Event) => {
+            const detail = (evt as CustomEvent<{ target?: HTMLElement; elt?: HTMLElement }>).detail;
+            const swapTarget =
+                (detail?.target instanceof HTMLElement && detail.target) ||
+                (detail?.elt instanceof HTMLElement && detail.elt) ||
+                (evt.target instanceof HTMLElement && evt.target) ||
+                document.body;
+            this.pruneDisconnected();
+            if (swapTarget && swapTarget.isConnected) {
+                this.scan(swapTarget);
+            }
+        };
+
+        const onLivewireNavigated = () => {
+            this.pruneDisconnected();
+            this.scan(document);
+        };
+
+        const onAstroBeforeSwap = () => {
+            this.destroyTransient();
+        };
+
+        const onAstroPageLoad = () => {
+            this.pruneDisconnected();
+            this.scan(document);
+        };
+
+        document.addEventListener('htmx:afterSwap', onHtmxSwap);
+        document.addEventListener('htmx:afterSettle', onHtmxSwap);
+        document.addEventListener('livewire:navigated', onLivewireNavigated);
+        document.addEventListener('astro:before-swap', onAstroBeforeSwap);
+        document.addEventListener('astro:page-load', onAstroPageLoad);
+
+        const stop = () => {
+            observer.disconnect();
+            if (timer) {
+                window.clearTimeout(timer);
+                timer = 0;
+            }
+            pendingAdded.clear();
+            document.removeEventListener('htmx:afterSwap', onHtmxSwap);
+            document.removeEventListener('htmx:afterSettle', onHtmxSwap);
+            document.removeEventListener('livewire:navigated', onLivewireNavigated);
+            document.removeEventListener('astro:before-swap', onAstroBeforeSwap);
+            document.removeEventListener('astro:page-load', onAstroPageLoad);
+            if (this.autoObserveStop === stop) {
+                this.autoObserveStop = null;
+            }
+        };
+
+        this.autoObserveStop = stop;
+        return stop;
+    }
+
+    public stopAutoObserve(): void {
+        this.autoObserveStop?.();
     }
 
     /**

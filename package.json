@@ -7,7 +7,8 @@
     "sideEffects": [
         "./dist/elements.js",
         "./dist/elements.cjs",
-        "./dist/fluxfx.min.js"
+        "./dist/fluxfx.min.js",
+        "./dist/fluxfx-loader.min.js"
     ],
     "files": [
         "dist"
@@ -36,7 +37,13 @@
             "import": "./dist/astro.js",
             "require": "./dist/astro.cjs"
         },
-        "./cdn": "./dist/fluxfx.min.js"
+        "./cdn": "./dist/fluxfx.min.js",
+        "./loader": {
+            "types": "./dist/fluxfx-loader.min.d.ts",
+            "import": "./dist/fluxfx-loader.min.js",
+            "default": "./dist/fluxfx-loader.min.js"
+        },
+        "./chunks/*": "./dist/chunks/*"
     },
     "peerDependencies": {
         "react": ">=18.0.0"
@@ -48,7 +55,7 @@
     },
     "scripts": {
         "dev": "vite",
-        "build": "tsup",
+        "build": "tsup && node scripts/report-sizes.mjs",
         "typecheck": "tsc --noEmit",
         "prepublishOnly": "npm run build"
     },

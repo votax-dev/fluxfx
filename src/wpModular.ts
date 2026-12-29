@@ -506,6 +506,7 @@ export function autoObserve(): void {
 
     function flush(): void {
         mutationTimer = 0;
+        engine.pruneDisconnected();
         const batch = Array.from(pendingRoots);
         pendingRoots.clear();
         for (let i = 0; i < batch.length; i++) {
@@ -516,8 +517,8 @@ export function autoObserve(): void {
         }
     }
 
-    function schedule(el: HTMLElement): void {
-        pendingRoots.add(el);
+    function schedule(el?: HTMLElement): void {
+        if (el) pendingRoots.add(el);
         if (mutationTimer) window.clearTimeout(mutationTimer);
         mutationTimer = window.setTimeout(flush, debounceMs);
     }
@@ -525,7 +526,10 @@ export function autoObserve(): void {
     domObserver = new MutationObserver((mutations) => {
         for (let i = 0; i < mutations.length; i++) {
             const m = mutations[i];
-            if (m.type === 'childList' && m.addedNodes.length > 0) {
+            if (m.type === 'childList') {
+                if (m.removedNodes.length > 0) {
+                    schedule();
+                }
                 for (let j = 0; j < m.addedNodes.length; j++) {
                     const n = m.addedNodes[j];
                     if (n.nodeType !== 1) continue;
