@@ -24,31 +24,34 @@ npm install react
 
 ## Exact Measured Bundle Sizes (`v0.1.10`)
 
-Measured directly from `npm run build` output in `dist/` using `gzip -c` (level 6). Zero external runtime dependencies.
+Measured automatically during `npm run build` (`scripts/report-sizes.mjs`, `gzip -c` level 6). Zero external runtime dependencies.
 
 | Entry Point / Target | Output File(s) | Minified | Gzipped | Scope |
 | :--- | :--- | ---: | ---: | :--- |
-| **Modular DOM-Only** *(WordPress / Code-Split)* | `dist/wp-modular/` (`fluxfx-runtime` + core + `magnetic` or `tilt-3d`) | `34.9–36.4 KB` | **`12.5–13.0 KB`** | 0 KB WebGL2 downloaded; loader shell is `3.5 KB` gz |
-| **Custom Element (`@votax572002/fluxfx/elements`)** | `dist/elements.js` | `51.6 KB` | **`16.6 KB`** | Standalone `<flux-pendulum>` DOM Web Component |
-| **Modular Single WebGL2 Shader** *(Code-Split)* | `dist/wp-modular/` (`fluxfx-runtime` + core + `WebGLQuad` + `aurora` / `brush-reveal`) | `137.4–159.1 KB` | **`38.4–44.5 KB`** | Loads shared `WebGLQuad` (`24.8 KB` gz) + active shader only |
-| **Full Core ESM (`@votax572002/fluxfx`)** | `dist/index.js` | `402.9 KB` | **`117.2 KB`** | Full engine with all 21 effects (10 WebGL2 + 11 DOM) registered |
-| **Full CDN IIFE (`@votax572002/fluxfx/cdn`)** | `dist/fluxfx.min.js` | `403.2 KB` | **`117.3 KB`** | Drop-in script tag; auto-initializes `[data-fx]` on DOM ready |
-| **Astro Helper (`@votax572002/fluxfx/astro`)** | `dist/astro.js` | `403.3 KB` | **`117.3 KB`** | SSR-safe `initFluxAstro()` + full 21-effect engine |
-| **React Entry (`@votax572002/fluxfx/react`)** | `dist/react.js` | `421.4 KB` | **`122.2 KB`** | Typed components for all 21 effects + `useFX` (`'use client'`) |
+| **Smart Auto-Lazy Loader (`@votax572002/fluxfx/loader`)** | `dist/fluxfx-loader.min.js` | `5.88 KB` | **`2.38 KB`** | Scans `[data-fx]`, `300px` `IntersectionObserver`, throttled `MutationObserver` + HTMX/Livewire/Astro hooks |
+| **Lazy DOM Physics Chunk** *(0 KB WebGL2)* | `dist/chunks/fluxfx-dom.js` (+ engine core) | `64.73 KB` | **`20.86 KB`** | DOM-only pages (`23.24 KB` gz w/ loader) — **never downloads WebGL2** |
+| **Lazy WebGL2 Core Chunk** | `dist/chunks/fluxfx-webgl.js` (+ core & `WebGLQuad`) | `165.16 KB` | **`43.30 KB`** | Base shaders + `WebGLQuad` (`45.68 KB` gz w/ loader) |
+| **Lazy Offscreen Heavy Shaders** | `dist/chunks/fx-{fracture-surface-reveal,brush-reveal,face-react}.js` | `18.2–39.7 KB` | **`5.71–14.37 KB`** | Fetched individually only when approaching within `300px` of viewport |
+| **Custom Element (`@votax572002/fluxfx/elements`)** | `dist/elements.js` | `54.11 KB` | **`17.34 KB`** | Standalone `<flux-pendulum>` DOM Web Component |
+| **Full Core / CDN / Astro** | `dist/index.js`, `dist/fluxfx.min.js`, `dist/astro.js` | `405.5–405.8 KB` | **`118.5–118.6 KB`** | All 21 effects (10 WebGL2 + 11 DOM) + built-in zero-leak observer |
+| **Full React Entry (`@votax572002/fluxfx/react`)** | `dist/react.js` | `423.93 KB` | **`123.53 KB`** | Typed components for all 21 effects + `useFX` (`'use client'`) |
 
-## Quick start: HTML, HTMX & Alpine.js (0 lines of custom JS)
+## Quick start: HTML, HTMX & Alpine.js (2.38 KB Smart Auto-Lazy Loader)
 
-Load the deferred CDN bundle and add a `data-fx` attribute. FluxFX mounts progressively after hydration without hiding server-rendered HTML.
+Drop `fluxfx-loader.min.js` once and mark elements with `data-fx`. DOM-only pages never download WebGL2, offscreen heavy shaders wait until within `300px` of the viewport, and dynamically swapped HTMX (`htmx:afterSwap` / `htmx:afterSettle`), Alpine.js (`x-if`), Livewire (`livewire:navigated`), and Astro (`astro:page-load`) HTML auto-hydrates and cleans up removed nodes automatically with **0 lines of custom JS**.
 
 ```html
 <section data-fx="aurora" data-fx-speed="1" style="min-height: 60vh">
   <h1>Interactive hero</h1>
 </section>
 
-<script defer src="https://cdn.jsdelivr.net/npm/@votax572002/fluxfx/dist/fluxfx.min.js"></script>
+<button hx-get="/card" hx-target="#slot" data-fx="magnetic">Load Card</button>
+<div id="slot"></div>
+
+<script defer src="https://cdn.jsdelivr.net/npm/@votax572002/fluxfx/dist/fluxfx-loader.min.js"></script>
 ```
 
-For a self-hosted setup, serve `dist/fluxfx.min.js` from the installed package.
+Prefer a single file with all 21 effects pre-bundled? Load `dist/fluxfx.min.js` instead. See the [HTMX, Alpine.js & Smart Loader guide](https://fluxfx.votax.website/docs/guides/htmx-alpine/).
 
 ## Quick start: React & Next.js
 
@@ -122,6 +125,7 @@ For a configurable, physics-based hanging swing and Hero Q&A Wipe, use the `pend
 
 - [Getting started](https://fluxfx.votax.website/docs/getting-started/)
 - [All 21 effects gallery](https://fluxfx.votax.website/docs/effects/)
+- [HTMX, Alpine.js & Smart Loader guide](https://fluxfx.votax.website/docs/guides/htmx-alpine/)
 - [HTML and CDN guide](https://fluxfx.votax.website/docs/guides/html/)
 - [React and Next.js guide](https://fluxfx.votax.website/docs/guides/react-nextjs/)
 - [Astro guide](https://fluxfx.votax.website/docs/guides/astro/)
