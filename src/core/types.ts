@@ -250,6 +250,8 @@ export interface FXInstance {
     update?: (time: number, delta: number) => void;
     /** Hot-update options/uniforms without destroying & remounting WebGL context */
     setOptions?: (options: FXOptions) => void;
+    /** Optional: reset interactive effect state (e.g. reseal fracture-surface-reveal mask) */
+    reset?: () => void;
     resize?: () => void;
     pause?: () => void;
     resume?: () => void;
@@ -604,6 +606,9 @@ export interface FXOptions
     /** Alias for tearRadius */
     radius?: number;
     tearRadius?: number;
+    /** Reseal/reset persistent mask on double-click or quick double-tap (default: true) */
+    doubleClickReset?: boolean;
+    /** Alias for doubleClickReset (default: true) */
     resetOnDoubleClick?: boolean;
     /** Initial divider progress (0-1) in brush-reveal split mode */
     restProgress?: number;

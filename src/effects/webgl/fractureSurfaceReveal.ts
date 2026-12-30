@@ -144,10 +144,13 @@ void main() {
     float d = length(pa - ba * h);
 
     float rad = max(0.07, uRadius * (uMouseDown > 0.5 ? 1.35 : 1.0));
-    float dome = clamp(1.0 - d / rad, 0.0, 1.0);
-    float stamp = pow(dome, 1.15);
+    float dome = clamp((1.0 - d / rad) * 1.18, 0.0, 1.0);
+    float stamp = pow(dome, 1.05);
     mask = max(mask, stamp);
   }
+
+  // Saturate near-complete interior mask cleanly to 1.0 so 8-bit/16-bit FBOs never leave quantization ridges
+  if (mask > 0.94) mask = 1.0;
 
   fragColor = vec4(mask, 0.0, 0.0, 1.0);
 }`;
@@ -232,14 +235,27 @@ vec2 computeFitUv(vec2 uv, vec2 res, vec2 texSize, float fitMode, vec2 align) {
   return (uv - align) * scale + align;
 }
 
-vec4 samplePackedLayer(sampler2D tex, vec2 uv, float layoutMode, bool isLayerB) {
+vec4 samplePackedLayerGrad(
+  sampler2D tex,
+  vec2 uv,
+  vec2 ddx,
+  vec2 ddy,
+  float layoutMode,
+  bool isLayerB
+) {
   vec2 f = clamp(vec2(uv.x, 1.0 - uv.y), 0.0, 1.0);
+  vec2 gx = vec2(ddx.x, -ddx.y);
+  vec2 gy = vec2(ddy.x, -ddy.y);
   if (layoutMode > 0.5 && layoutMode < 1.5) {
     f.x = f.x * 0.5 + (isLayerB ? 0.5 : 0.0);
+    gx.x *= 0.5;
+    gy.x *= 0.5;
   } else if (layoutMode >= 1.5) {
     f.y = f.y * 0.5 + (isLayerB ? 0.5 : 0.0);
+    gx.y *= 0.5;
+    gy.y *= 0.5;
   }
-  return texture(tex, f);
+  return textureGrad(tex, f, gx, gy);
 }
 
 void main() {
@@ -261,7 +277,18 @@ void main() {
     effRevealSize = effBaseSize;
   }
 
+  // Compute explicit screen-space UV gradients in 100% uniform control flow BEFORE any per-pixel early-out
+  // so trilinear mipmap sampling via textureGrad() NEVER suffers 2x2 quad derivative corruption on Metal/ANGLE!
   vec2 baseUv = computeFitUv(vUv, uResolution, effBaseSize, uFit, uPosition);
+  vec2 dBaseDx = dFdx(baseUv);
+  vec2 dBaseDy = dFdy(baseUv);
+  vec2 revUvBase = computeFitUv(vUv, uResolution, effRevealSize, uFit, uPosition);
+  vec2 dRevDx = dFdx(revUvBase);
+  vec2 dRevDy = dFdy(revUvBase);
+  vec2 depthUvBase = computeFitUv(vUv, uResolution, max(uDepthTexSize, vec2(1.0)), uFit, uPosition);
+  vec2 dDepthDx = dFdx(depthUvBase);
+  vec2 dDepthDy = dFdy(depthUvBase);
+
   bool inBase = baseUv.x >= 0.0 && baseUv.x <= 1.0 && baseUv.y >= 0.0 && baseUv.y <= 1.0;
   if (!inBase) {
     if (uHasBgColor > 0.5 && uTransparentBg < 0.5) fragColor = vec4(uBgColor, 1.0);
@@ -271,14 +298,21 @@ void main() {
 
   float depth = 0.5;
   if (uDepthTexReady > 0.5) {
-    vec2 depthUv = computeFitUv(vUv, uResolution, max(uDepthTexSize, vec2(1.0)), uFit, uPosition);
-    depth = texture(uDepthTex, vec2(depthUv.x, 1.0 - depthUv.y)).r;
+    vec2 df = clamp(vec2(depthUvBase.x, 1.0 - depthUvBase.y), 0.0, 1.0);
+    depth = textureGrad(uDepthTex, df, vec2(dDepthDx.x, -dDepthDx.y), vec2(dDepthDy.x, -dDepthDy.y)).r;
   }
 
   vec2 pointer = uMouse - vec2(0.5);
   vec2 parallax = (vec2(depth - 0.5) * uDepthScale) * pointer;
 
-  vec4 baseCol = samplePackedLayer(uBaseTex, baseUv + vec2(parallax.x, -parallax.y), uVideoLayout, false);
+  vec4 baseCol = samplePackedLayerGrad(
+    uBaseTex,
+    baseUv + vec2(parallax.x, -parallax.y),
+    dBaseDx,
+    dBaseDy,
+    uVideoLayout,
+    false
+  );
   vec3 baseColor = baseCol.rgb;
   float baseAlpha = baseCol.a;
   if (uLumaReveal > 0.5) {
@@ -310,29 +344,27 @@ void main() {
     return;
   }
 
-  // Coarse early-out #2 (fully torn interior far from cast shadow — 0 noise octaves on Safari/Metal & mobile!)
+  // Coarse early-out #2 (fully revealed interior outside outer drop-shadow radius — pure Layer B!)
   vec2 shOff1 = vec2(-0.011, 0.014) * invAspect;
   vec2 shOff2 = vec2(-0.024, 0.030) * invAspect;
-  if (S > 0.86 && sR > 0.86 && sL > 0.86 && sT > 0.86 && sB > 0.86) {
-    float sSh1 = texture(uFeedback, clamp(vUv + shOff1, 0.0, 1.0)).r;
-    float sSh2 = texture(uFeedback, clamp(vUv + shOff2, 0.0, 1.0)).r;
-    if (sSh1 > 0.86 && sSh2 > 0.86) {
-      vec2 revUvFast = computeFitUv(vUv, uResolution, effRevealSize, uFit, uPosition) + vec2(parallax.x, -parallax.y);
-      vec4 revFast;
-      if (uVideoLayout > 0.5) {
-        revFast = samplePackedLayer(uBaseTex, revUvFast, uVideoLayout, true);
-      } else if (uRevealTexReady > 0.5) {
-        revFast = samplePackedLayer(uRevealTex, revUvFast, 0.0, false);
-      } else {
-        revFast = samplePackedLayer(uBaseTex, revUvFast, 0.0, false);
-      }
-      if (uHasBgColor > 0.5 && uTransparentBg < 0.5) {
-        fragColor = vec4(mix(uBgColor, revFast.rgb, revFast.a), 1.0);
-      } else {
-        fragColor = vec4(revFast.rgb * revFast.a, revFast.a);
-      }
-      return;
+  float sSh1 = texture(uFeedback, clamp(vUv + shOff1, 0.0, 1.0)).r;
+  float sSh2 = texture(uFeedback, clamp(vUv + shOff2, 0.0, 1.0)).r;
+  if (S >= 0.94 && sR >= 0.94 && sL >= 0.94 && sT >= 0.94 && sB >= 0.94 && sSh1 >= 0.94 && sSh2 >= 0.94) {
+    vec2 revUvFast = revUvBase + vec2(parallax.x, -parallax.y);
+    vec4 revFast;
+    if (uVideoLayout > 0.5) {
+      revFast = samplePackedLayerGrad(uBaseTex, revUvFast, dBaseDx, dBaseDy, uVideoLayout, true);
+    } else if (uRevealTexReady > 0.5) {
+      revFast = samplePackedLayerGrad(uRevealTex, revUvFast, dRevDx, dRevDy, 0.0, false);
+    } else {
+      revFast = samplePackedLayerGrad(uBaseTex, revUvFast, dBaseDx, dBaseDy, 0.0, false);
     }
+    if (uHasBgColor > 0.5 && uTransparentBg < 0.5) {
+      fragColor = vec4(mix(uBgColor, revFast.rgb, revFast.a), 1.0);
+    } else {
+      fragColor = vec4(revFast.rgb * revFast.a, revFast.a);
+    }
+    return;
   }
 
   float microFiber;
@@ -359,20 +391,23 @@ void main() {
   float aaTop  = max(pxScale * 2.8, 0.004);
   float hole = smoothstep(-aaHole, aaHole, phiHole);
   float topRipped = smoothstep(-aaTop, aaTop, phiTopCoat);
-  float paperFlange = clamp(topRipped - hole, 0.0, 1.0);
 
-  // Branchless Snell-style optical warp along torn paper edge reusing existing uphillIso (0 extra taps!)
-  float tearEdgeBand = 4.0 * hole * (1.0 - hole);
+  // Strict interior cutoff envelope: guarantees zero fiber/refraction/outline artifacts inside revealed hole
+  float rimGate = smoothstep(0.04, 0.20, S) * (1.0 - smoothstep(0.76, 0.90, S));
+  float paperFlange = clamp(topRipped - hole, 0.0, 1.0) * (1.0 - smoothstep(0.76, 0.90, S));
+
+  // Branchless Snell-style optical warp strictly gated to the active tear rim
+  float tearEdgeBand = 4.0 * hole * (1.0 - hole) * rimGate;
   vec2 refractShift = uphillIso * clamp(uEdgeRefraction, 0.0, 0.08) * tearEdgeBand;
   vec2 revUv = computeFitUv(vUv + refractShift, uResolution, effRevealSize, uFit, uPosition) + vec2(parallax.x, -parallax.y);
 
   vec4 revCol;
   if (uVideoLayout > 0.5) {
-    revCol = samplePackedLayer(uBaseTex, revUv, uVideoLayout, true);
+    revCol = samplePackedLayerGrad(uBaseTex, revUv, dBaseDx, dBaseDy, uVideoLayout, true);
   } else if (uRevealTexReady > 0.5) {
-    revCol = samplePackedLayer(uRevealTex, revUv, 0.0, false);
+    revCol = samplePackedLayerGrad(uRevealTex, revUv, dRevDx, dRevDy, 0.0, false);
   } else if (uLumaReveal > 0.5) {
-    revCol = samplePackedLayer(uBaseTex, revUv, 0.0, false);
+    revCol = samplePackedLayerGrad(uBaseTex, revUv, dBaseDx, dBaseDy, 0.0, false);
   } else {
     revCol = baseCol;
   }
@@ -391,14 +426,15 @@ void main() {
     paperColor = basePaperTint * finePulp * outerBevel * innerCurl;
   }
 
-  // Matching jagged cast shadow onto revealed layer (evaluated only inside hole)
+  // Matching jagged cast shadow onto revealed layer, cleanly zeroed outside outer un-torn paper shadow radius
   float castShadow = 0.0;
-  if (hole > 0.001 && uShadowStrength > 0.001) {
+  float shadowGate = 1.0 - smoothstep(0.78, 0.94, min(sSh1, sSh2));
+  if (hole > 0.001 && uShadowStrength > 0.001 && shadowGate > 0.001) {
     float phiSh1 = evalHolePhiFast(vUv + shOff1, aspect);
     float phiSh2 = evalHolePhiFast(vUv + shOff2, aspect);
     float shCore = hole * (1.0 - smoothstep(-0.035, 0.035, phiSh1));
     float shSoft = hole * (1.0 - smoothstep(-0.12, 0.08, phiSh2));
-    castShadow = clamp((shCore * 0.56 + shSoft * 0.28) * clamp(uShadowStrength, 0.0, 1.5), 0.0, 0.82);
+    castShadow = clamp((shCore * 0.56 + shSoft * 0.28) * clamp(uShadowStrength, 0.0, 1.5) * shadowGate, 0.0, 0.82);
   }
 
   vec3 shadowTint = uHasShadowColor > 0.5 ? uShadowColor : min(uColor3, vec3(0.25));
@@ -574,6 +610,7 @@ function buildQuadOptions(
     videoCoverageGating: true,
     initialLayerVisibility,
     videoSync: true,
+    idleWhenStatic: true,
     theme: options.theme,
     lightColors: options.lightColors,
     darkColors: options.darkColors,
@@ -640,7 +677,29 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
     let isRevealedAll = false;
     let seedPeekPending = initialTearVal > 0.01;
     let suppressStamp = false;
+    let appliedSuppressUniform = false;
+    let resetSuppressUntil = 0;
+    let resetCooldownTimer = 0;
+    let lastResetAt = 0;
+    let lastTapTime = 0;
+    let lastTapX = 0;
+    let lastTapY = 0;
     let wakeFn: (() => void) | null = null;
+
+    const isDoubleClickResetEnabled = () => {
+      if (currentOptions.doubleClickReset !== undefined) {
+        return optBool(currentOptions, 'doubleClickReset', true);
+      }
+      return optBool(currentOptions, 'resetOnDoubleClick', true);
+    };
+
+    const syncSuppressUniform = (now = performance.now()) => {
+      const next = suppressStamp || now < resetSuppressUntil;
+      if (next !== appliedSuppressUniform) {
+        appliedSuppressUniform = next;
+        quad.setUniform('uSuppressStamp', next ? 1 : 0);
+      }
+    };
 
     const syncCoverageGate = () => {
       const c = isRevealedAll ? 1.0 : estimatedCoverage;
@@ -665,15 +724,40 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
     };
 
     const triggerReset = () => {
+      const now = performance.now();
+      lastResetAt = now;
+      lastTapTime = 0;
+      isPointerTearing = false;
       isRevealedAll = false;
       revealPending = false;
       resetPending = true;
+      resetSuppressUntil = now + 380;
+      if (resetCooldownTimer) {
+        window.clearTimeout(resetCooldownTimer);
+        resetCooldownTimer = 0;
+      }
+      resetCooldownTimer = window.setTimeout(() => {
+        resetCooldownTimer = 0;
+        syncSuppressUniform(performance.now());
+        if (!isPointerTearing && !resetPending && !revealPending && !seedPeekPending) {
+          const persistent = optBool(currentOptions, 'persistent', false);
+          const healRate = persistent ? 0.0 : optNum(currentOptions, 'heal', 0.45);
+          const healingActive = healRate > 0.001 && estimatedCoverage > 0.001;
+          if (!healingActive) {
+            quad.setPhysicsActive(false);
+          }
+        }
+      }, 400);
+
+      syncSuppressUniform(now);
+      quad.clearFeedback(false);
       const peek = Math.max(0, Math.min(1, optNum(currentOptions, 'initialTear', 0)));
       seedPeekPending = peek > 0.01;
       estimatedCoverage = peek > 0.01 ? Math.min(0.35, peek * 0.28) : 0;
       el.removeAttribute('data-fx-torn');
       syncCoverageGate();
       syncButtons();
+      quad.setPhysicsActive(true);
       el.dispatchEvent(new CustomEvent('fluxfx:reset', { bubbles: true }));
       wakeFn?.();
     };
@@ -690,6 +774,7 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
       el.setAttribute('data-fx-torn', 'true');
       syncCoverageGate();
       syncButtons();
+      quad.setPhysicsActive(true);
       el.dispatchEvent(new CustomEvent('fluxfx:reveal', { bubbles: true }));
       wakeFn?.();
     };
@@ -697,9 +782,9 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
     const onDblClick = (e: MouseEvent) => {
       const t = e.target as HTMLElement | null;
       if (t?.closest(INTERACTIVE_OVERLAY_SEL)) return;
-      if (optBool(currentOptions, 'resetOnDoubleClick', true)) {
-        triggerReset();
-      }
+      if (!isDoubleClickResetEnabled()) return;
+      if (performance.now() - lastResetAt < 350) return;
+      triggerReset();
     };
 
     const onClick = (e: MouseEvent) => {
@@ -721,14 +806,33 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
       const overUi = Boolean(node && node.closest(INTERACTIVE_OVERLAY_SEL));
       if (overUi !== suppressStamp) {
         suppressStamp = overUi;
-        quad.setUniform('uSuppressStamp', suppressStamp ? 1 : 0);
       }
+      syncSuppressUniform();
     };
 
     const onPointerOver = (e: PointerEvent) => updateSuppress(e.target);
     const onPointerDown = (e: PointerEvent) => {
       updateSuppress(e.target);
       if (suppressStamp) return;
+
+      const now = performance.now();
+      // Reliable fallback double-tap detector so drag/touch/pointer-capture never swallows double-click reset
+      if (
+        isDoubleClickResetEnabled() &&
+        lastTapTime > 0 &&
+        now - lastTapTime < 320 &&
+        Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 12
+      ) {
+        lastTapTime = 0;
+        triggerReset();
+        return;
+      }
+      lastTapTime = now;
+      lastTapX = e.clientX;
+      lastTapY = e.clientY;
+
+      if (now < resetSuppressUntil) return;
+
       isPointerTearing = true;
       if (!el.hasAttribute('data-fx-torn')) {
         el.setAttribute('data-fx-torn', 'true');
@@ -738,6 +842,7 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
     const onPointerMove = (e: PointerEvent) => {
       updateSuppress(e.target);
       if (suppressStamp) return;
+      if (performance.now() < resetSuppressUntil) return;
       const reqPress = resolveTriggerPress(currentOptions) > 0.5;
       if (!reqPress || isPointerTearing) {
         if (!el.hasAttribute('data-fx-torn')) {
@@ -754,7 +859,7 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
       isPointerTearing = false;
       if (suppressStamp) {
         suppressStamp = false;
-        quad.setUniform('uSuppressStamp', 0);
+        syncSuppressUniform();
       }
     };
 
@@ -770,19 +875,27 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
 
     return {
       isWebGL: true,
+      reset() {
+        triggerReset();
+      },
       getVideoStats() {
         return quad.getVideoStats();
       },
       update(time, delta) {
+        const now = performance.now();
+        syncSuppressUniform(now);
+
         if (revealPending) {
           quad.setUniform('uRevealAll', 1);
           quad.renderOnce(time, delta);
           quad.setUniform('uRevealAll', 0);
           revealPending = false;
+          quad.setPhysicsActive(false);
           syncCoverageGate();
           return;
         }
         if (resetPending) {
+          quad.clearFeedback(false);
           quad.setUniform('uReset', 1);
           quad.setUniform('uSeedPeek', seedPeekPending ? 1 : 0);
           quad.renderOnce(time, delta);
@@ -790,6 +903,7 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
           quad.setUniform('uSeedPeek', 0);
           resetPending = false;
           seedPeekPending = false;
+          quad.setPhysicsActive(false);
           syncCoverageGate();
           return;
         }
@@ -798,6 +912,7 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
           quad.renderOnce(time, delta);
           quad.setUniform('uSeedPeek', 0);
           seedPeekPending = false;
+          quad.setPhysicsActive(false);
           syncCoverageGate();
           return;
         }
@@ -807,13 +922,14 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
         const healRate = persistent ? 0.0 : optNum(currentOptions, 'heal', 0.45);
         if (healRate > 0.001 && !isRevealedAll && estimatedCoverage > 0) {
           estimatedCoverage *= Math.exp(-dt * healRate * 0.65);
-          if (estimatedCoverage < 0.004 && performance.now() - lastTearAt > 400) {
+          if (estimatedCoverage < 0.004 && now - lastTearAt > 400) {
             estimatedCoverage = 0;
           }
         }
         const healingActive = healRate > 0.001 && estimatedCoverage > 0.001;
-        const tearRecent = performance.now() - lastTearAt < 400;
-        quad.setPhysicsActive(isPointerTearing || healingActive || tearRecent);
+        const tearRecent = now - lastTearAt < 400;
+        const cooldownActive = now < resetSuppressUntil;
+        quad.setPhysicsActive(isPointerTearing || healingActive || tearRecent || cooldownActive);
         syncCoverageGate();
 
         quad.render(time, delta);
@@ -834,7 +950,13 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
         }
       },
       isIdle() {
-        return !resetPending && !revealPending && !seedPeekPending && quad.isIdle;
+        return (
+          !resetPending &&
+          !revealPending &&
+          !seedPeekPending &&
+          performance.now() >= resetSuppressUntil &&
+          quad.isIdle
+        );
       },
       onWake(cb) {
         wakeFn = cb;
@@ -847,6 +969,10 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
         quad.resume();
       },
       destroy() {
+        if (resetCooldownTimer) {
+          window.clearTimeout(resetCooldownTimer);
+          resetCooldownTimer = 0;
+        }
         el.classList.remove('fxp-gl-active');
         el.removeAttribute('data-fx-torn');
         el.removeAttribute('data-fx-revealed');

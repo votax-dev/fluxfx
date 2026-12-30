@@ -1080,7 +1080,9 @@ export interface FractureSurfaceRevealProps extends WebGLCommonProps {
     tearRadius?: number;
     /** Alias for tearRadius (takes precedence when both are set) */
     radius?: number;
-    /** Clear the persistent mask on double click (default: true) */
+    /** Reseal/reset persistent mask on double-click or quick double-tap (default: true) */
+    doubleClickReset?: boolean;
+    /** Alias for doubleClickReset (default: true) */
     resetOnDoubleClick?: boolean;
     /** Image aspect fitting mode: 'cover' | 'contain' (default: 'cover') */
     fit?: ImageFitMode;
@@ -1114,6 +1116,7 @@ export function FractureSurfaceReveal({
     shadowStrength = 1.15,
     tearRadius,
     radius,
+    doubleClickReset,
     resetOnDoubleClick = true,
     fit = 'cover',
     position = 'center',
@@ -1158,7 +1161,8 @@ export function FractureSurfaceReveal({
             depthScale,
             shadowStrength,
             radius: radius ?? tearRadius,
-            resetOnDoubleClick,
+            doubleClickReset: doubleClickReset ?? resetOnDoubleClick,
+            resetOnDoubleClick: doubleClickReset ?? resetOnDoubleClick,
             fit,
             position,
             speed,
