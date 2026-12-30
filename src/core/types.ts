@@ -27,6 +27,35 @@ export type ImageFitMode = 'cover' | 'contain';
 
 export type ImagePosition = 'center' | 'top' | 'bottom';
 
+export type VideoLayoutMode = 'separate' | 'side-by-side' | 'top-bottom';
+
+export interface VideoTextureDescriptor {
+    type: 'video';
+    src: string;
+    poster?: string;
+}
+
+export interface ImageTextureDescriptor {
+    type: 'image';
+    src: string;
+}
+
+export type MediaTextureSource =
+    | string
+    | HTMLVideoElement
+    | VideoTextureDescriptor
+    | ImageTextureDescriptor;
+
+export interface FXVideoStats {
+    videoSlots: number;
+    uploadCount: number;
+    drawCount: number;
+    pausedSlots: number;
+    playingSlots: number;
+    pllErrorMs: number;
+    pllRate: number;
+}
+
 export type MotionScrubTrigger = 'cursor' | 'scroll' | 'both' | 'drag';
 
 export type MotionScrubAxis = 'x' | 'y' | 'xy';
@@ -228,6 +257,8 @@ export interface FXInstance {
     isIdle?: () => boolean;
     /** Optional: Engine registers a wake callback so an idle effect can restart the ticker */
     onWake?: (wake: () => void) => void;
+    /** Optional: live zero-copy video texture engine telemetry (rVFC uploads, draw count, PLL drift) */
+    getVideoStats?: () => FXVideoStats;
     destroy: () => void;
 }
 export interface FXPlugin {
@@ -338,10 +369,10 @@ export interface CardRevealOptions {
 export interface BrushRevealOptions {
     /** Reveal interaction mode: 'dissolve' | 'blob' | 'split' */
     mode?: 'dissolve' | 'blob' | 'split';
-    /** Foreground image URL (or use child <img data-fx-top>) */
-    topSrc?: string;
-    /** Underlying revealed image URL (or use child <img data-fx-bottom>) */
-    bottomSrc?: string;
+    /** Foreground image or video source (URL, HTMLVideoElement, or { type: 'video', src, poster }) */
+    topSrc?: MediaTextureSource;
+    /** Underlying revealed image or video source (URL, HTMLVideoElement, or { type: 'video', src, poster }) */
+    bottomSrc?: MediaTextureSource;
     /** Normalized brush radius */
     radius?: number;
     /** Trail healing speed */
@@ -358,6 +389,14 @@ export interface BrushRevealOptions {
     divider?: boolean;
     /** Hex color of the split divider hairline */
     dividerColor?: string;
+    /** Packed single-video split atlas layout ('separate' | 'side-by-side' | 'top-bottom') for 0ms dual-video sync */
+    videoLayout?: VideoLayoutMode;
+    /** Render Layer A as Rec.709 monochrome from a single color image/video and reveal full color underneath */
+    lumaReveal?: boolean;
+    /** Subtle branchless Snell optical warp along reveal mask gradient ∇M * 4M(1-M) (default: 0.012 on video, 0 on static photos) */
+    edgeRefraction?: number;
+    /** Optional poster image URL shown immediately while a video base layer loads */
+    videoPoster?: string;
     onReady?: () => void;
 }
 
@@ -424,9 +463,9 @@ export interface FXOptions
     depth?: number;
     gloss?: number;
     distortion?: number;
-    baseImage?: string;
-    revealImage?: string;
-    image?: string;
+    baseImage?: MediaTextureSource;
+    revealImage?: MediaTextureSource;
+    image?: MediaTextureSource;
     fit?: ImageFitMode;
     position?: ImagePosition;
     softness?: number;
@@ -537,12 +576,20 @@ export interface FXOptions
     offsetStep?: number;
     scaleStep?: number;
     opacityStep?: number;
-    baseSrc?: string;
-    revealSrc?: string;
+    baseSrc?: string | MediaTextureSource;
+    revealSrc?: string | MediaTextureSource;
     depthMap?: string;
-    topSrc?: string;
-    bottomSrc?: string;
+    topSrc?: string | MediaTextureSource;
+    bottomSrc?: string | MediaTextureSource;
     depthSrc?: string;
+    /** Packed single-video split atlas layout ('separate' | 'side-by-side' | 'top-bottom') for 0ms dual-video sync */
+    videoLayout?: VideoLayoutMode;
+    /** Render Layer A as Rec.709 monochrome from a single color image/video and reveal full color underneath */
+    lumaReveal?: boolean;
+    /** Subtle branchless Snell optical warp along reveal mask gradient ∇M * 4M(1-M) (default: 0.012 on video, 0 on static photos) */
+    edgeRefraction?: number;
+    /** Optional poster image URL shown immediately while a video base layer loads */
+    videoPoster?: string;
     /** Optional permanent paper tint */
     paperColor?: string;
     /** Optional permanent shadow tint */

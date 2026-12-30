@@ -88,9 +88,12 @@ export type {
     FXPlugin,
     FXInstance,
     FXOptions,
+    FXVideoStats,
     ImageFitMode,
     ImagePosition,
+    ImageTextureDescriptor,
     LayerMode,
+    MediaTextureSource,
     PendulumAnchor,
     PendulumBadgeConfig,
     PendulumOptions,
@@ -105,6 +108,8 @@ export type {
     PrismShape,
     QualityLevel,
     ThemeMode,
+    VideoLayoutMode,
+    VideoTextureDescriptor,
 } from './core/types';
 
 if (typeof window !== 'undefined') {

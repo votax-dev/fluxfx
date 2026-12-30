@@ -1,7 +1,7 @@
-import { discoverElementTextureHints } from '../../core/lcp';
+import { discoverElementTextureHints, isVideoUrl } from '../../core/lcp';
 import { WebGLQuad, type WebGLQuadOptions } from '../../core/webGLQuad';
 import { resolveBgUniforms, resolveEffectColors } from './factory';
-import type { FXInstance, FXOptions, FXPlugin, UniformValue } from '../../core/types';
+import type { FXInstance, FXOptions, FXPlugin, MediaTextureSource, UniformValue } from '../../core/types';
 
 type RevealMode = 'dissolve' | 'blob' | 'split';
 
@@ -147,6 +147,9 @@ uniform float uInvert;
 uniform float uDivider;
 uniform vec3 uDividerColor;
 uniform float uSplitPos;
+uniform float uVideoLayout;
+uniform float uLumaReveal;
+uniform float uEdgeRefraction;
 
 float hash21(vec2 p) {
   p = fract(p * vec2(234.34, 435.345));
@@ -191,30 +194,30 @@ vec2 fitUv(vec2 uv, vec2 container, vec2 media, float fitMode, vec2 posAnchor) {
   return (uv - posAnchor) * scale + posAnchor;
 }
 
-vec4 sampleSafe(sampler2D tex, vec2 uv, float ready) {
+vec4 samplePackedSafe(sampler2D tex, vec2 uv, float ready, float layoutMode, bool isLayerB) {
   if (ready < 0.5) return vec4(0.0);
-  // WebGLQuad uploads textures with top-left origin, so flip Y for display UV
+  // WebGLQuad uploads images & zero-copy videos with UNPACK_FLIP_Y_WEBGL = 0, so flip Y in shader
   vec2 flipped = vec2(uv.x, 1.0 - uv.y);
   if (flipped.x < 0.0 || flipped.x > 1.0 || flipped.y < 0.0 || flipped.y > 1.0) {
     return vec4(0.0);
+  }
+  if (layoutMode > 0.5 && layoutMode < 1.5) {
+    flipped.x = flipped.x * 0.5 + (isLayerB ? 0.5 : 0.0);
+  } else if (layoutMode >= 1.5) {
+    flipped.y = flipped.y * 0.5 + (isLayerB ? 0.5 : 0.0);
   }
   return texture(tex, flipped);
 }
 
 void main() {
-  vec2 pOffset = (uMouse - 0.5) * 2.0 * clamp(uMouseActive, 0.0, 1.0);
-  vec2 uvTop = fitUv(vUv - pOffset * (uParallax * 0.4), uResolution, max(uTopTexSize, vec2(1.0)), uFitMode, uPosition);
-  vec2 uvBot = fitUv(vUv + pOffset * uParallax, uResolution, max(uBottomTexSize, vec2(1.0)), uFitMode, uPosition);
-
-  vec4 topCol = sampleSafe(uTopTex, uvTop, uTopTexReady);
-  vec4 botCol = sampleSafe(uBottomTex, uvBot, uBottomTexReady);
-
   float aspect = uResolution.x / max(uResolution.y, 1.0);
+  vec2 invAspect = vec2(1.0 / max(aspect, 1e-4), 1.0);
   vec2 p = vec2(vUv.x * aspect, vUv.y);
 
   float mask = 0.0;
   float dividerAlpha = 0.0;
   float edgeMacro = 0.5;
+  vec2 refractOffset = vec2(0.0);
 
   if (uMode < 0.5) {
     float trail = texture(uFeedback, vUv).r;
@@ -268,6 +271,61 @@ void main() {
     if (uDivider > 0.5 && edgeFade > 0.001) {
       float pxSize = uAxis < 0.5 ? (1.5 / max(uResolution.x, 1.0)) : (1.5 / max(uResolution.y, 1.0));
       dividerAlpha = (1.0 - smoothstep(pxSize * 0.5, pxSize * 1.6, abs(coord - splitPos))) * 0.82 * edgeFade;
+    }
+  }
+
+  // Branchless Snell optical refraction concentrated strictly on the transition rim 4M(1-M)
+  if (uEdgeRefraction > 0.0001 && mask > 0.002 && mask < 0.998) {
+    float rimBell = 4.0 * mask * (1.0 - mask);
+    vec2 gradDir = vec2(0.0);
+    if (uMode < 1.5) {
+      float gStep = 0.005;
+      float sR = texture(uFeedback, clamp(vUv + vec2( gStep * invAspect.x, 0.0), 0.0, 1.0)).r;
+      float sL = texture(uFeedback, clamp(vUv + vec2(-gStep * invAspect.x, 0.0), 0.0, 1.0)).r;
+      float sT = texture(uFeedback, clamp(vUv + vec2(0.0,  gStep), 0.0, 1.0)).r;
+      float sB = texture(uFeedback, clamp(vUv + vec2(0.0, -gStep), 0.0, 1.0)).r;
+      vec2 gv = vec2(sR - sL, sT - sB);
+      float gl = length(gv);
+      gradDir = gl > 1e-4 ? (gv / gl) * invAspect : vec2(0.0);
+    } else {
+      float dirSign = uInvert > 0.5 ? -1.0 : 1.0;
+      gradDir = uAxis < 0.5 ? vec2(dirSign, 0.0) : vec2(0.0, -dirSign);
+    }
+    refractOffset = gradDir * (uEdgeRefraction * rimBell);
+  }
+
+  vec2 effTopSize = max(uTopTexSize, vec2(1.0));
+  vec2 effBotSize = max(uBottomTexSize, vec2(1.0));
+  if (uVideoLayout > 0.5 && uVideoLayout < 1.5) {
+    effTopSize = vec2(effTopSize.x * 0.5, effTopSize.y);
+    effBotSize = effTopSize;
+  } else if (uVideoLayout >= 1.5) {
+    effTopSize = vec2(effTopSize.x, effTopSize.y * 0.5);
+    effBotSize = effTopSize;
+  } else if (uLumaReveal > 0.5 && uBottomTexReady < 0.5) {
+    effBotSize = effTopSize;
+  }
+
+  vec2 pOffset = (uMouse - 0.5) * 2.0 * clamp(uMouseActive, 0.0, 1.0);
+  vec2 uvTop = fitUv(vUv - pOffset * (uParallax * 0.4) - refractOffset * 0.35, uResolution, effTopSize, uFitMode, uPosition);
+  vec2 uvBot = fitUv(vUv + pOffset * uParallax + refractOffset, uResolution, effBotSize, uFitMode, uPosition);
+
+  vec4 topCol = vec4(0.0);
+  if (mask < 0.999) {
+    topCol = samplePackedSafe(uTopTex, uvTop, uTopTexReady, uVideoLayout, false);
+    if (uLumaReveal > 0.5) {
+      topCol.rgb = vec3(dot(topCol.rgb, vec3(0.2126, 0.7152, 0.0722)));
+    }
+  }
+
+  vec4 botCol = vec4(0.0);
+  if (mask > 0.001) {
+    if (uVideoLayout > 0.5) {
+      botCol = samplePackedSafe(uTopTex, uvBot, uTopTexReady, uVideoLayout, true);
+    } else if (uLumaReveal > 0.5 && uBottomTexReady < 0.5) {
+      botCol = samplePackedSafe(uTopTex, uvBot, uTopTexReady, 0.0, false);
+    } else {
+      botCol = samplePackedSafe(uBottomTex, uvBot, uBottomTexReady, 0.0, false);
     }
   }
 
@@ -354,21 +412,64 @@ function resolvePosVec(val: unknown): [number, number] {
     return [0.5, 0.5];
 }
 
-function resolveMediaSrc(options: FXOptions, keys: string[], fallbackImg: HTMLImageElement | null): string {
+function resolveVideoLayoutNum(val: unknown): number {
+    const s = String(val ?? 'separate').trim().toLowerCase();
+    if (s === 'side-by-side' || s === 'sbs' || s === 'horizontal') return 1.0;
+    if (s === 'top-bottom' || s === 'tb' || s === 'vertical') return 2.0;
+    return 0.0;
+}
+
+function isVideoMediaSource(src: MediaTextureSource | undefined): boolean {
+    if (!src) return false;
+    if (typeof src === 'string') return isVideoUrl(src);
+    if (typeof HTMLVideoElement !== 'undefined' && src instanceof HTMLVideoElement) return true;
+    if (typeof src === 'object' && 'type' in src && src.type === 'video') return true;
+    return false;
+}
+
+function resolveMediaSource(
+    options: FXOptions,
+    keys: string[],
+    fallbackImg: HTMLImageElement | null,
+    fallbackVideo: HTMLVideoElement | null,
+    posterFallback?: string
+): MediaTextureSource {
     for (let i = 0; i < keys.length; i++) {
         const raw = options[keys[i]];
         if (typeof raw === 'string' && raw.trim() !== '') {
-            return raw.trim();
+            const trimmed = raw.trim();
+            if (posterFallback && isVideoUrl(trimmed)) {
+                return { type: 'video', src: trimmed, poster: posterFallback };
+            }
+            return trimmed;
+        }
+        if (typeof HTMLVideoElement !== 'undefined' && raw instanceof HTMLVideoElement) {
+            return raw;
+        }
+        if (raw && typeof raw === 'object' && 'src' in raw && typeof (raw as { src?: unknown }).src === 'string') {
+            const desc = raw as { type?: 'video' | 'image'; src: string; poster?: string };
+            if (desc.src.trim() !== '') {
+                if (desc.type === 'video' && !desc.poster && posterFallback) {
+                    return { type: 'video', src: desc.src.trim(), poster: posterFallback };
+                }
+                return desc as MediaTextureSource;
+            }
         }
     }
+    if (fallbackVideo) return fallbackVideo;
     return fallbackImg?.currentSrc || fallbackImg?.src || '';
 }
 
-function buildUniforms(options: FXOptions, splitPos: number): Record<string, UniformValue> {
+function buildUniforms(
+    options: FXOptions,
+    splitPos: number,
+    hasVideoLayer: boolean
+): Record<string, UniformValue> {
     const mode = toMode(options.mode);
     const modeNum = mode === 'blob' ? 1.0 : mode === 'split' ? 2.0 : 0.0;
     const bg = resolveBgUniforms(options, '#000000');
     const persistent = toBool(options.persistent, false);
+    const defaultRefraction = hasVideoLayer ? 0.012 : 0.0;
 
     return {
         uBgColor: bg.uBgColor,
@@ -393,6 +494,9 @@ function buildUniforms(options: FXOptions, splitPos: number): Record<string, Uni
         uDividerColor: parseHexRgb(options.dividerColor ?? '#ffffff'),
         uSplitPos: Math.max(0, Math.min(1, splitPos)),
         uAutoPeek: toBool(options.autoPeek, mode !== 'split' && !persistent) ? 1.0 : 0.0,
+        uVideoLayout: resolveVideoLayoutNum(options.videoLayout),
+        uLumaReveal: toBool(options.lumaReveal, false) ? 1.0 : 0.0,
+        uEdgeRefraction: Math.max(0, Math.min(0.06, toNum(options.edgeRefraction, defaultRefraction))),
     };
 }
 
@@ -420,30 +524,60 @@ export const brushRevealMultiEffect: FXPlugin = {
         const bottomImgEl =
             el.querySelector<HTMLImageElement>('[data-fx-bottom], [data-fx-reveal]') ||
             (nonSizerImgs.length > 1 && nonSizerImgs[1] !== topImgEl ? nonSizerImgs[1] : null);
+        const topVideoEl =
+            el.querySelector<HTMLVideoElement>('video[data-fx-top], video[data-fx-base]') ||
+            domHints.primaryVideo ||
+            null;
+        const bottomVideoEl =
+            el.querySelector<HTMLVideoElement>('video[data-fx-bottom], video[data-fx-reveal]') ||
+            domHints.revealVideo ||
+            null;
 
         // Keep topImgEl 100% VISIBLE until WebGLQuad reports uTopTexReady + first GPU frame rendered;
-        // only hide the underlying bottomImgEl so it doesn't visually stack over the initial LCP image.
+        // hide underlying bottomImgEl / DOM <video> layers so they never stack above the WebGL canvas.
         const savedChildOpacity = new Map<HTMLElement, string>();
-        const hideBottomImg = (img: HTMLImageElement | null) => {
-            if (!img) return;
-            if (!savedChildOpacity.has(img)) {
-                savedChildOpacity.set(img, img.style.opacity);
+        const hideChildMedia = (node: HTMLElement | null) => {
+            if (!node) return;
+            if (!savedChildOpacity.has(node)) {
+                savedChildOpacity.set(node, node.style.opacity);
             }
-            img.style.opacity = '0';
-            img.style.pointerEvents = 'none';
+            node.style.opacity = '0';
+            node.style.pointerEvents = 'none';
         };
 
-        const resolveTextures = (opts: FXOptions): Record<string, string> => {
+        const resolveTextures = (
+            opts: FXOptions
+        ): { textures: Record<string, MediaTextureSource>; hasVideo: boolean } => {
+            const poster =
+                typeof opts.videoPoster === 'string' && opts.videoPoster.trim()
+                    ? opts.videoPoster.trim()
+                    : topImgEl?.currentSrc || topImgEl?.src || undefined;
             const topSrc =
-                resolveMediaSrc(opts, ['topSrc', 'baseSrc', 'baseImage', 'image'], topImgEl) ||
+                resolveMediaSource(opts, ['topSrc', 'baseSrc', 'baseImage', 'image'], topImgEl, topVideoEl, poster) ||
                 domHints.primarySrc;
+            const videoLayoutNum = resolveVideoLayoutNum(opts.videoLayout);
+            const lumaOn = toBool(opts.lumaReveal, false);
             const bottomSrc =
-                resolveMediaSrc(opts, ['bottomSrc', 'revealSrc', 'revealImage'], bottomImgEl) ||
-                domHints.revealSrc;
-            if (bottomSrc) hideBottomImg(bottomImgEl);
+                videoLayoutNum > 0.5
+                    ? ''
+                    : resolveMediaSource(opts, ['bottomSrc', 'revealSrc', 'revealImage'], bottomImgEl, bottomVideoEl) ||
+                      (lumaOn ? '' : domHints.revealSrc);
+
+            if (bottomSrc) {
+                hideChildMedia(bottomImgEl);
+                hideChildMedia(bottomVideoEl);
+            }
+            if (topVideoEl && isVideoMediaSource(topSrc)) {
+                hideChildMedia(topVideoEl);
+            }
+
+            const textures: Record<string, MediaTextureSource> = { uTopTex: topSrc };
+            if (bottomSrc) {
+                textures.uBottomTex = bottomSrc;
+            }
             return {
-                uTopTex: topSrc,
-                uBottomTex: bottomSrc,
+                textures,
+                hasVideo: isVideoMediaSource(topSrc) || isVideoMediaSource(bottomSrc),
             };
         };
 
@@ -451,6 +585,7 @@ export const brushRevealMultiEffect: FXPlugin = {
         let splitPos = Math.max(0, Math.min(1, toNum(currentOptions.restProgress, 0.5)));
         let targetSplitPos = splitPos;
         let isSplitDragging = false;
+        let isPointerBrushing = false;
         let cachedRect: DOMRect | null = null;
         let resetPending = false;
         let revealPending = false;
@@ -458,7 +593,18 @@ export const brushRevealMultiEffect: FXPlugin = {
         let suppressStamp = false;
         let peekElapsed = 0;
         let hasInteracted = false;
+        let estimatedCoverage = 0;
+        let lastBrushAt = 0;
         let wakeFn: (() => void) | null = null;
+
+        const computeInitialVisibility = (opts: FXOptions): [boolean, boolean] => {
+            if (toMode(opts.mode) === 'split') {
+                const inv = toBool(opts.invert, false);
+                const c = inv ? splitPos : 1.0 - splitPos;
+                return [c < 0.998, c > 0.002];
+            }
+            return [true, false];
+        };
 
         const prevTouchAction = el.style.touchAction;
         const syncTouchAction = () => {
@@ -471,43 +617,68 @@ export const brushRevealMultiEffect: FXPlugin = {
         };
         syncTouchAction();
 
-        const buildQuadOptions = (opts: FXOptions): WebGLQuadOptions => ({
-            fragmentShader: BRUSH_MULTI_DISPLAY,
-            feedbackShader: BRUSH_MULTI_FEEDBACK,
-            feedbackScale: 0.5,
-            feedbackMaxDim: 512,
-            feedbackFloat: true,
-            deferGpu: opts.eager ? false : (opts.defer !== false),
-            progressive: opts.progressive ?? true,
-            readyTexture: 'uTopTex',
-            fallbackElements: topImgEl ? [topImgEl] : domHints.fallbackImgs,
-            speed: toNum(opts.speed, 1.0),
-            quality: opts.quality ?? 'medium',
-            colors: resolveEffectColors(opts, ['#ff6b2b', '#ffd166', '#ffffff']),
-            theme: opts.theme ?? 'auto',
-            layer: opts.layer ?? 'background',
-            preserveBg: opts.preserveBg ?? false,
-            adaptToSurface: false,
-            interactive: opts.interactive ?? true,
-            trackScroll: false,
-            // Main-thread by default so persistent blitFramebuffer resize + 1-shot reset/reveal are 100% deterministic
-            offscreen: opts.offscreen ?? false,
-            dynamicResolution: opts.dynamicResolution ?? false,
-            maxDpr: typeof opts.maxDpr === 'number' ? opts.maxDpr : 1.75,
-            pauseWhenHidden: opts.pauseWhenHidden ?? true,
-            respectReducedMotion: opts.respectReducedMotion ?? true,
-            uniforms: {
-                ...buildUniforms(opts, splitPos),
-                uSuppressStamp: 0,
-                uReset: 0,
-                uRevealAll: 0,
-                uPeekElapsed: 0,
-            },
-            textures: resolveTextures(opts),
-        });
+        const buildQuadOptions = (opts: FXOptions): WebGLQuadOptions => {
+            const { textures, hasVideo } = resolveTextures(opts);
+            return {
+                fragmentShader: BRUSH_MULTI_DISPLAY,
+                feedbackShader: BRUSH_MULTI_FEEDBACK,
+                feedbackScale: 0.5,
+                feedbackMaxDim: 512,
+                feedbackFloat: true,
+                deferGpu: opts.eager ? false : (opts.defer !== false),
+                progressive: opts.progressive ?? true,
+                readyTexture: 'uTopTex',
+                fallbackElements: topImgEl ? [topImgEl] : domHints.fallbackImgs,
+                speed: toNum(opts.speed, 1.0),
+                quality: opts.quality ?? 'medium',
+                colors: resolveEffectColors(opts, ['#ff6b2b', '#ffd166', '#ffffff']),
+                theme: opts.theme ?? 'auto',
+                layer: opts.layer ?? 'background',
+                preserveBg: opts.preserveBg ?? false,
+                adaptToSurface: false,
+                interactive: opts.interactive ?? true,
+                trackScroll: false,
+                // Main-thread by default so persistent blitFramebuffer resize + 1-shot reset/reveal & zero-copy video are 100% deterministic
+                offscreen: opts.offscreen ?? false,
+                dynamicResolution: opts.dynamicResolution ?? false,
+                maxDpr: typeof opts.maxDpr === 'number' ? opts.maxDpr : 1.75,
+                pauseWhenHidden: opts.pauseWhenHidden ?? true,
+                respectReducedMotion: opts.respectReducedMotion ?? true,
+                videoSync: true,
+                videoCoverageGating: true,
+                initialLayerVisibility: computeInitialVisibility(opts),
+                uniforms: {
+                    ...buildUniforms(opts, splitPos, hasVideo),
+                    uSuppressStamp: 0,
+                    uReset: 0,
+                    uRevealAll: 0,
+                    uPeekElapsed: 0,
+                },
+                textures,
+            };
+        };
 
         const quad = new WebGLQuad(el, buildQuadOptions(currentOptions));
         el.classList.add('fxp-gl-active');
+
+        const syncCoverageGate = () => {
+            if (toMode(currentOptions.mode) === 'split') {
+                const inv = toBool(currentOptions.invert, false);
+                const c = inv ? splitPos : 1.0 - splitPos;
+                quad.setLayerVisibility(c < 0.998, c > 0.002);
+                return;
+            }
+            const c = isRevealedAll ? 1.0 : estimatedCoverage;
+            quad.setLayerVisibility(c < 0.995, c > 0.001);
+        };
+
+        const bumpBrushCoverage = (amount: number) => {
+            estimatedCoverage = Math.min(0.98, Math.max(estimatedCoverage, 0.06) + amount);
+            lastBrushAt = performance.now();
+            syncCoverageGate();
+            quad.setPhysicsActive(true);
+            wakeFn?.();
+        };
 
         const syncSplitHandles = () => {
             const handles = el.querySelectorAll<HTMLElement>('[data-fx-split-handle]');
@@ -566,8 +737,10 @@ export const brushRevealMultiEffect: FXPlugin = {
             resetPending = true;
             hasInteracted = false;
             peekElapsed = 0;
+            estimatedCoverage = 0;
             targetSplitPos = Math.max(0, Math.min(1, toNum(currentOptions.restProgress, 0.5)));
             el.removeAttribute('data-fx-brushed');
+            syncCoverageGate();
             syncButtons();
             el.dispatchEvent(new CustomEvent('fluxfx:reset', { bubbles: true }));
             wakeFn?.();
@@ -585,8 +758,10 @@ export const brushRevealMultiEffect: FXPlugin = {
                 targetSplitPos = inv ? 1.0 : 0.0;
             } else {
                 revealPending = true;
+                estimatedCoverage = 1.0;
             }
             markInteracted();
+            syncCoverageGate();
             syncButtons();
             el.dispatchEvent(new CustomEvent('fluxfx:reveal', { bubbles: true }));
             wakeFn?.();
@@ -634,8 +809,9 @@ export const brushRevealMultiEffect: FXPlugin = {
                 updateSplitFromClient(e.clientX, e.clientY);
                 return;
             }
+            isPointerBrushing = true;
             markInteracted();
-            wakeFn?.();
+            bumpBrushCoverage(0.14);
         };
 
         const onPointerMove = (e: PointerEvent) => {
@@ -647,18 +823,23 @@ export const brushRevealMultiEffect: FXPlugin = {
                 updateSplitFromClient(e.clientX, e.clientY);
                 return;
             }
-            if (resolveTriggerPress(currentOptions) < 0.5) {
+            const reqPress = resolveTriggerPress(currentOptions) > 0.5;
+            if (!reqPress || isPointerBrushing) {
                 markInteracted();
+                const rad = Math.max(0.03, toNum(currentOptions.radius, 0.16));
+                bumpBrushCoverage(rad * 0.28);
             }
         };
 
         const onPointerUp = () => {
             isSplitDragging = false;
+            isPointerBrushing = false;
             cachedRect = null;
         };
 
         const onPointerLeave = () => {
             isSplitDragging = false;
+            isPointerBrushing = false;
             cachedRect = null;
             if (suppressStamp) {
                 suppressStamp = false;
@@ -704,6 +885,9 @@ export const brushRevealMultiEffect: FXPlugin = {
 
         return {
             isWebGL: true,
+            getVideoStats() {
+                return quad.getVideoStats();
+            },
             update(timeSec: number, deltaSec: number) {
                 const mode = toMode(currentOptions.mode);
 
@@ -711,10 +895,13 @@ export const brushRevealMultiEffect: FXPlugin = {
                     const dt = Math.min(Math.max(deltaSec, 0.001), 0.05);
                     const lerpAlpha = 1 - Math.exp(-dt * 18);
                     splitPos += (targetSplitPos - splitPos) * lerpAlpha;
-                    if (Math.abs(targetSplitPos - splitPos) < 0.0004) {
+                    const splitMoving = Math.abs(targetSplitPos - splitPos) >= 0.0004;
+                    if (!splitMoving) {
                         splitPos = targetSplitPos;
                     }
                     quad.setUniform('uSplitPos', splitPos);
+                    quad.setPhysicsActive(isSplitDragging || splitMoving);
+                    syncCoverageGate();
                     syncSplitHandles();
                     resetPending = false;
                     revealPending = false;
@@ -727,6 +914,7 @@ export const brushRevealMultiEffect: FXPlugin = {
                     quad.renderOnce(timeSec, deltaSec);
                     quad.setUniform('uRevealAll', 0);
                     revealPending = false;
+                    syncCoverageGate();
                     return;
                 }
 
@@ -735,18 +923,41 @@ export const brushRevealMultiEffect: FXPlugin = {
                     quad.renderOnce(timeSec, deltaSec);
                     quad.setUniform('uReset', 0);
                     resetPending = false;
+                    syncCoverageGate();
                     return;
                 }
 
+                const dt = Math.min(Math.max(deltaSec, 0.004), 0.05);
+                const persistent = toBool(currentOptions.persistent, false);
+                const decayRate = persistent
+                    ? 0.0
+                    : Math.max(0.05, Math.min(8.0, toNum(currentOptions.heal, mode === 'blob' ? 1.8 : 1.2)));
+
                 // Track visible-frame-relative elapsed time so below-the-fold autoPeek plays cleanly on scroll-in
-                const autoPeekOn = toBool(
-                    currentOptions.autoPeek,
-                    !toBool(currentOptions.persistent, false)
-                );
+                const autoPeekOn = toBool(currentOptions.autoPeek, !persistent);
+                let autoPeekActive = false;
                 if (autoPeekOn && !hasInteracted && peekElapsed <= 2.6) {
-                    peekElapsed += Math.min(Math.max(deltaSec, 0.004), 0.05);
+                    peekElapsed += dt;
                     quad.setUniform('uPeekElapsed', peekElapsed);
+                    if (peekElapsed >= 0.3 && peekElapsed <= 2.35) {
+                        estimatedCoverage = Math.max(estimatedCoverage, 0.25);
+                        autoPeekActive = true;
+                    } else if (peekElapsed < 2.45) {
+                        autoPeekActive = true;
+                    }
                 }
+
+                if (decayRate > 0.001 && !isRevealedAll && estimatedCoverage > 0) {
+                    estimatedCoverage *= Math.exp(-dt * decayRate * 0.72);
+                    if (estimatedCoverage < 0.004 && !autoPeekActive && performance.now() - lastBrushAt > 400) {
+                        estimatedCoverage = 0;
+                    }
+                }
+
+                const healingActive = decayRate > 0.001 && estimatedCoverage > 0.001;
+                const brushRecent = performance.now() - lastBrushAt < 400;
+                quad.setPhysicsActive(isPointerBrushing || autoPeekActive || healingActive || brushRecent);
+                syncCoverageGate();
 
                 quad.render(timeSec, deltaSec);
             },
@@ -763,6 +974,7 @@ export const brushRevealMultiEffect: FXPlugin = {
 
                 syncTouchAction();
                 syncSplitHandles();
+                const { textures, hasVideo } = resolveTextures(currentOptions);
                 quad.updateOptions({
                     speed: toNum(currentOptions.speed, 1.0),
                     quality: currentOptions.quality ?? 'medium',
@@ -770,9 +982,10 @@ export const brushRevealMultiEffect: FXPlugin = {
                     theme: currentOptions.theme ?? 'auto',
                     interactive: currentOptions.interactive ?? true,
                     maxDpr: typeof currentOptions.maxDpr === 'number' ? currentOptions.maxDpr : 1.75,
-                    uniforms: buildUniforms(currentOptions, splitPos),
-                    textures: resolveTextures(currentOptions),
+                    uniforms: buildUniforms(currentOptions, splitPos, hasVideo),
+                    textures,
                 });
+                syncCoverageGate();
                 wakeFn?.();
             },
             pause() {

@@ -1,6 +1,6 @@
-import { discoverElementTextureHints } from '../../core/lcp';
+import { discoverElementTextureHints, isVideoUrl } from '../../core/lcp';
 import { createWebGLEffect, resolveBgUniforms } from './factory';
-import type { FXOptions, FXPlugin } from '../../core/types';
+import type { FXOptions, FXPlugin, MediaTextureSource } from '../../core/types';
 import { brushRevealMultiEffect } from './brushRevealMulti';
 
 const BRUSH_REVEAL_FEEDBACK_FRAGMENT = `#version 300 es
@@ -317,6 +317,15 @@ const brushRevealImageEffect = createWebGLEffect({
     },
 });
 
+function isVideoSourceVal(v: unknown): boolean {
+    if (!v) return false;
+    if (typeof HTMLVideoElement !== 'undefined' && v instanceof HTMLVideoElement) return true;
+    if (typeof v === 'object' && 'type' in (v as Record<string, unknown>)) {
+        return (v as { type?: string }).type === 'video';
+    }
+    return isVideoUrl(v);
+}
+
 function shouldUseMultiBrush(el: HTMLElement, options: FXOptions): boolean {
     if (
         options.topSrc !== undefined ||
@@ -334,12 +343,26 @@ function shouldUseMultiBrush(el: HTMLElement, options: FXOptions): boolean {
         options.axis !== undefined ||
         options.invert !== undefined ||
         options.heal !== undefined ||
-        options.grain !== undefined
+        options.grain !== undefined ||
+        options.videoLayout !== undefined ||
+        options.lumaReveal !== undefined ||
+        options.edgeRefraction !== undefined ||
+        options.videoPoster !== undefined ||
+        isVideoSourceVal(options.baseImage) ||
+        isVideoSourceVal(options.revealImage) ||
+        isVideoSourceVal(options.image)
     ) {
         return true;
     }
-    return Boolean(el.querySelector('[data-fx-top], [data-fx-bottom], [data-fx-reset], [data-fx-reveal]'));
+    return Boolean(
+        el.querySelector('[data-fx-top], [data-fx-bottom], [data-fx-reset], [data-fx-reveal], video')
+    );
 }
+
+function _typeGuard(_s?: MediaTextureSource): void {
+    void _s;
+}
+void _typeGuard;
 
 export const brushRevealEffect: FXPlugin = {
     name: 'brush-reveal',

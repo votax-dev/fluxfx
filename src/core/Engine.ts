@@ -12,7 +12,7 @@ import {
     getWebGLBridge,
     setMaxWebGLContextsBridge,
 } from './webglRegistry';
-import type { DeferMode, DevicePreset, FXInstance, FXOptions, FXPlugin } from './types';
+import type { DeferMode, DevicePreset, FXInstance, FXOptions, FXPlugin, FXVideoStats } from './types';
 
 const DEVICE_QUERIES: Record<Exclude<DevicePreset, 'all'>, string> = {
     mobile: '(max-width: 767px)',
@@ -458,6 +458,19 @@ export class FluxEngine {
 
     public setMaxWebGLContexts(limit: number): void {
         setMaxWebGLContextsBridge(limit);
+    }
+
+    public getVideoStats(el: HTMLElement, name?: string): FXVideoStats | null {
+        const map = this.activeByElement.get(el);
+        if (!map) return null;
+        if (name) {
+            return map.get(name)?.instance?.getVideoStats?.() ?? null;
+        }
+        for (const entry of map.values()) {
+            const stats = entry.instance?.getVideoStats?.();
+            if (stats) return stats;
+        }
+        return null;
     }
 
     public getStats(): FluxStats {
@@ -1036,6 +1049,7 @@ export class FluxEngine {
             'showWhenIdle',
             'condensation',
             'multiTouch',
+            'lumaReveal',
         ]);
         const stringProps = new Set([
             'text',
@@ -1091,6 +1105,8 @@ export class FluxEngine {
             'handColor',
             'blendMode',
             'tone',
+            'videoLayout',
+            'videoPoster',
         ]);
         const listProps = new Set(['colors', 'lightColors', 'darkColors', 'scrollColors', 'frames', 'sources', 'devices']);
 
