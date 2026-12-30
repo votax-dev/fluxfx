@@ -1,8 +1,38 @@
 {
     "name": "@votax572002/fluxfx",
     "version": "0.4.0",
+    "license": "MIT",
     "homepage": "https://fluxfx.votax.website",
-    "description": "Zero-dependency, MIT-licensed WebGL2 & DOM animation library (21 effects: 10 WebGL2 shaders + 11 DOM physics primitives) for HTML, HTMX, Alpine.js, React, Next.js, Astro, and WordPress.",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/votax-dev/fluxfx.git"
+    },
+    "bugs": {
+        "url": "https://github.com/votax-dev/fluxfx/issues"
+    },
+    "description": "Zero-dependency WebGL2 shader and DOM interactive physics effects library (21 built-in effects, 2.38 KB gzipped auto-lazy loader, 0% idle CPU, MIT) for HTML, HTMX, React, Next.js, Astro & WordPress.",
+    "keywords": [
+        "fluxfx",
+        "webgl2-shaders",
+        "webgl2",
+        "glsl",
+        "dom-physics",
+        "spring-physics",
+        "animation",
+        "data-fx",
+        "lazy-loader",
+        "htmx",
+        "nextjs-app-router",
+        "astro-view-transitions",
+        "react",
+        "nextjs",
+        "astro",
+        "alpinejs",
+        "wordpress",
+        "offscreencanvas",
+        "zero-dependency",
+        "mit"
+    ],
     "type": "module",
     "sideEffects": [
         "./dist/index.js",
