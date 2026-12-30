@@ -863,6 +863,32 @@ self.onmessage = function(e) {
       }
       drawFrame();
       break;
+    case 'clearFeedback':
+      mouseDown = 0;
+      mouseVel[0] = 0;
+      mouseVel[1] = 0;
+      mouse[0] = targetMouse[0];
+      mouse[1] = targetMouse[1];
+      if (gl && !contextLost && pingPong) {
+        for (let i = 0; i < 2; i++) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, pingPong[i].fbo);
+          gl.viewport(0, 0, fboW, fboH);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        readIdx = 0;
+        writeIdx = 1;
+      }
+      if (msg.draw !== false && !contextLost) {
+        if (needsResize) {
+          needsResize = false;
+          applySize();
+        }
+        drawFrame();
+      }
+      break;
     case 'pause':
       pausedByHost = true;
       stopLoop();

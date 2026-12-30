@@ -1034,6 +1034,7 @@ export class FluxEngine {
             'loop',
             'scramble',
             'cursor',
+            'doubleClickReset',
             'resetOnDoubleClick',
             'persistent',
             'debugZones',

@@ -86,6 +86,8 @@ export interface WebGLQuadOptions extends PerformanceOptions {
     videoCoverageGating?: boolean;
     /** Optional initial [layerAVisible, layerBVisible] hint so hidden Layer B videos never decode before first interaction */
     initialLayerVisibility?: [boolean, boolean];
+    /** Allow static (non-video) interactive effects to sleep the ticker at 0% idle CPU once physics settle (default: false) */
+    idleWhenStatic?: boolean;
     interactive?: boolean;
 }
 
@@ -2339,6 +2341,45 @@ export class WebGLQuad {
         this.prevFrameDrew = true;
     }
 
+    /**
+     * Clears BOTH ping-pong feedback FBOs cleanly to 0 and zeroes residual pointer press/velocity
+     * so persistent masks reseal completely without a post-click velocity tail re-stamping.
+     */
+    public clearFeedback(redraw = true): void {
+        if (this.isDestroyed) return;
+        this.mouseDown = 0;
+        this.mouseVel[0] = 0;
+        this.mouseVel[1] = 0;
+        this.mouse[0] = this.targetMouse[0];
+        this.mouse[1] = this.targetMouse[1];
+
+        if (this.isOffscreen && this.worker) {
+            this.worker.postMessage({ type: 'clearFeedback', draw: redraw });
+            return;
+        }
+        if (!this.gl || this.isContextLost) return;
+        const gl = this.gl;
+        if (this.pingPong) {
+            for (let i = 0; i < 2; i++) {
+                gl.bindFramebuffer(gl.FRAMEBUFFER, this.pingPong[i].fbo);
+                gl.viewport(0, 0, this.fboW, this.fboH);
+                gl.clearColor(0, 0, 0, 0);
+                gl.clear(gl.COLOR_BUFFER_BIT);
+            }
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+            this.readIdx = 0;
+            this.writeIdx = 1;
+        }
+        if (redraw && !this.isBudgetSuspended && this.programEntry) {
+            if (this.needsResize) {
+                this.needsResize = false;
+                this.applyCanvasSize();
+            }
+            this.drawMainThreadFrame();
+        }
+    }
+
     private applyProtectionState(): void {
         if (this.isDestroyed) return;
         if (this.isBudgetSuspended) return;
@@ -2616,6 +2657,9 @@ export class WebGLQuad {
             this.mouseVel[0] = 0;
             this.mouseVel[1] = 0;
         }
+        if (this.options.idleWhenStatic) {
+            this.wakeCallback?.();
+        }
     };
 
     private handlePointerMove = (e: PointerEvent): void => {
@@ -2643,8 +2687,12 @@ export class WebGLQuad {
         if (this.isOffscreen && this.worker) {
             this.worker.postMessage({ type: 'mouse', x, y });
         } else {
+            this.targetMouseActive = 1;
             this.targetMouse[0] = x;
             this.targetMouse[1] = y;
+        }
+        if (this.options.idleWhenStatic) {
+            this.wakeCallback?.();
         }
     };
 
@@ -2682,6 +2730,9 @@ export class WebGLQuad {
         if (this.protectionTier >= 3) this.applyProtectionState();
         if (this.isOffscreen && this.worker) {
             this.worker.postMessage({ type: 'mouseDown', down: true });
+        }
+        if (this.options.idleWhenStatic) {
+            this.wakeCallback?.();
         }
     };
 
@@ -2799,6 +2850,9 @@ export class WebGLQuad {
                     this.drawMainThreadFrame();
                 } else {
                     this.needsResize = true;
+                    if (this.options.idleWhenStatic) {
+                        this.wakeCallback?.();
+                    }
                 }
             });
             this.resizeObserver.observe(this.container);
@@ -2959,6 +3013,14 @@ export class WebGLQuad {
             if (hasPlayingFallbackVideo) return false;
             // With rVFC active, sleep between native video frames; rVFC wakes ticker directly on new frames!
             return !this.hasDirtyVideoSlot() && !this.isVideoPhysicsActive();
+        }
+        if (this.options.idleWhenStatic) {
+            const readyPainted = !this.progressive || this.hasRevealedCanvas;
+            const mouseSettled =
+                this.mouseDown < 0.5 &&
+                Math.hypot(this.targetMouse[0] - this.mouse[0], this.targetMouse[1] - this.mouse[1]) < 0.0012 &&
+                Math.hypot(this.mouseVel[0], this.mouseVel[1]) < 0.002;
+            return readyPainted && !this.externalPhysicsActive && !this.needsResize && mouseSettled;
         }
         return false;
     }
