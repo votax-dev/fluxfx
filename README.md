@@ -1,14 +1,49 @@
 # FluxFX
 
-**Native CSS handles static keyframes. FluxFX handles everything CSS still can't — real-time pointer physics, interruptible 120Hz springs, and WebGL2 shaders — across HTML, HTMX, Alpine.js, React, Next.js, Astro, and WordPress with 0 lines of custom JS to write.**
+<p align="left">
+  <a href="https://www.npmjs.com/package/@votax572002/fluxfx"><img src="https://img.shields.io/npm/v/@votax572002/fluxfx?color=10b981&label=npm&style=flat-square" alt="npm version" /></a>
+  <a href="https://fluxfx.votax.website/docs/guides/htmx-alpine/"><img src="https://img.shields.io/badge/auto--lazy%20loader-2.38%20KB%20gzip-10b981?style=flat-square" alt="Smart Auto-Lazy Loader 2.38 KB gzipped" /></a>
+  <img src="https://img.shields.io/badge/dependencies-0-0ea5e9?style=flat-square" alt="Zero external dependencies" />
+  <img src="https://img.shields.io/badge/idle%20CPU-0%25%20when%20settled-10b981?style=flat-square" alt="0% idle CPU when settled" />
+  <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="MIT License" /></a>
+</p>
+
+**Native CSS handles static keyframes. FluxFX handles everything CSS still can't — real-time pointer physics, interruptible 120Hz springs, and WebGL2 shaders (with zero-copy video textures) — across HTML, HTMX, Alpine.js, React, Next.js, Astro, and WordPress with 0 lines of custom JS to write.**
 
 > **100% MIT Licensed** — Safe to embed in SaaS, Visual Builders & Commercial Themes. Zero external dependencies. 0% idle CPU when settled or off-viewport.
+
+<p align="center">
+  <a href="https://fluxfx.votax.website/docs/blocks/">
+    <img src="docs/assets/fluxfx-preview.gif" alt="FluxFX live motion preview: WebGL2 Brush Reveal, Ripped-Paper Fracture Reveal, and 3D Frosted Hand" width="760" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://fluxfx.votax.website/docs/blocks/"><strong>Copy-Paste UI Blocks (5 Free)</strong></a> ·
+  <a href="https://fluxfx.votax.website/docs/effects/"><strong>All 21 Effects</strong></a> ·
+  <a href="https://fluxfx.votax.website/docs/guides/htmx-alpine/"><strong>HTMX &amp; 2.38 KB Loader</strong></a> ·
+  <a href="https://fluxfx.votax.website/docs/wordpress/"><strong>WordPress Plugin</strong></a> ·
+  <a href="https://codepen.io/collection/xejNko"><strong>Live CodePen Collection</strong></a>
+</p>
+
+---
 
 - **21 Built-in Effects:**
   - **WebGL2 Shaders (10):** `aurora`, `liquid-metal`, `fluid`, `ink`, `aetheria`, `prism-3d`, `brush-reveal`, `fracture-surface-reveal`, `face-react`, `starfield-warp`
   - **Zero-WebGL DOM Motion Primitives (11):** `pendulum`, `tilt-3d`, `magnetic`, `depth-carousel`, `motion-scrub`, `card-stack`, `card-reveal`, `typewriter`, `count-up`, `flip-card`, `frosted-hand`
-- **Declarative API:** Picks up where Native CSS stops — attach 120Hz springs, pointer physics, and WebGL2 shaders in 1 HTML `data-fx` attribute (**0 lines of custom JS to write**), or use typed React components, `useFX`, Astro helpers, Web Components, and the dedicated WordPress plugin.
+- **Declarative API:** Attach 120Hz springs, pointer physics, and WebGL2 shaders in 1 HTML `data-fx` attribute (**0 lines of custom JS to write**), or use typed React components, `useFX`, Astro helpers, Web Components, and the dedicated WordPress plugin.
+- **New in `v0.5.0` — Math-First Zero-Copy Video Textures:** Run live `<video>` / `.mp4` / `.webm` layers inside `brush-reveal` and `fracture-surface-reveal` using immutable `texStorage2D` + `texSubImage2D`, `requestVideoFrameCallback` native frame pacing, $O(1)$ CPU mask-coverage decode gating, dual-video Proportional PLL sync, single-stream Split-Atlas (`side-by-side` / `top-bottom`), and Rec.709 monochrome-to-color `lumaReveal`.
 - **Production Safeguards:** Explicit cleanup helpers, `prefers-reduced-motion` static fallbacks, `IntersectionObserver` viewport pausing, `OffscreenCanvas` Web Workers (with Safari/iOS main-thread fallback), `PerformanceGuard`, and `0%` idle CPU when settled or off-viewport.
+
+## Copy-Paste UI Blocks (Ready-Made Sections)
+
+Need everyday production sections without writing custom animation boilerplate? Grab **5 ready-made HTML, HTMX, and React blocks** at **[fluxfx.votax.website/docs/blocks/](https://fluxfx.votax.website/docs/blocks/)**:
+
+1. **SaaS Hero + Live Count-Up KPI Strip** (`typewriter` + `magnetic` + `count-up` · `0 KB` WebGL2)
+2. **Interactive Pricing Cards + Billing Toggle** (`tilt-3d` glare + `magnetic` CTAs · `~9.65 KB` tree-shaken)
+3. **HTMX Live Product Grid** (zero-leak `htmx:afterSwap` auto-hydration on `tilt-3d` + `card-reveal`)
+4. **3D Feature Showcase Deck + Quick FAQ** (zero-WebGL `depth-carousel` + `<details>`)
+5. **Zero-Copy Video & Image X-Ray Reveal** (`brush-reveal` Dissolve, Split Compare & Rec.709 `lumaReveal`)
 
 ## Install
 
@@ -22,22 +57,50 @@ React is an optional peer dependency (`>=18`). Install it separately when using 
 npm install react
 ```
 
-## Exact Measured Bundle Sizes (`v0.4.0`)
+## Exact Measured Bundle Sizes (`v0.5.0`)
 
 Measured automatically during `npm run build` (`scripts/report-sizes.mjs`, `gzip -c` level 6). Zero external runtime dependencies.
 
 | Entry Point / Target | Output File(s) | Minified | Gzipped | Scope |
 | :--- | :--- | ---: | ---: | :--- |
 | **Smart Auto-Lazy Loader (`@votax572002/fluxfx/loader`)** | `dist/fluxfx-loader.min.js` | `5.88 KB` | **`2.38 KB`** | Scans `[data-fx]`, `300px` `IntersectionObserver`, throttled `MutationObserver` + HTMX/Livewire/Astro hooks |
-| **Tree-Shaken Core + 1–2 DOM Effects** *(esbuild verified)* | `@votax572002/fluxfx/core` + `/effects/magnetic` (+ `tilt-3d`) | `26.2–29.9 KB` | **`8.46–9.50 KB`** | Bundler-shaken app output (`0 KB` WebGL2; `/core` alone: `9.70 KB` gz, `magnetic`: `0.97 KB` gz, `tilt-3d`: `1.52 KB` gz) |
-| **Lazy DOM Physics Chunk** *(0 KB WebGL2)* | `dist/chunks/fluxfx-dom.js` (+ engine core) | `64.73 KB` | **`20.86 KB`** | DOM-only pages via Smart Loader (`23.24 KB` gz w/ loader) — **never downloads WebGL2** |
-| **Lazy WebGL2 Core Chunk** | `dist/chunks/fluxfx-webgl.js` (+ core & `WebGLQuad`) | `165.16 KB` | **`43.30 KB`** | Base shaders + `WebGLQuad` (`45.68 KB` gz w/ loader); heavy shaders fetch at `5.71–14.37 KB` gz |
-| **Tree-Shakeable Category Barrels** | `@votax572002/fluxfx/dom` / `@votax572002/fluxfx/webgl` | `155.6 / 233.1 KB` | **`49.96 / 62.76 KB`** | Un-shaken full DOM (11) / WebGL2 (10) barrels; named imports tree-shake unused effects (`sideEffects: false`) |
-| **Custom Element (`@votax572002/fluxfx/elements`)** | `dist/elements.js` | `54.11 KB` | **`17.34 KB`** | Standalone `<flux-pendulum>` DOM Web Component |
-| **Full Core / CDN / Astro** | `dist/index.js`, `dist/fluxfx.min.js`, `dist/astro.js` | `405.5–405.8 KB` | **`118.5–118.6 KB`** | All 21 effects (10 WebGL2 + 11 DOM) + built-in zero-leak observer |
-| **Full React Entry (`@votax572002/fluxfx/react`)** | `dist/react.js` | `423.93 KB` | **`123.53 KB`** | Typed components for all 21 effects + `useFX` (`'use client'`) |
+| **Tree-Shaken Core + 1–2 DOM Effects** *(esbuild verified)* | `@votax572002/fluxfx/core` + `/effects/magnetic` (+ `tilt-3d`) | `26.6–30.4 KB` | **`8.62–9.65 KB`** | Bundler-shaken app output (`0 KB` WebGL2; `/core` alone: `10.00 KB` gz, `magnetic`: `0.97 KB` gz, `tilt-3d`: `1.52 KB` gz) |
+| **Lazy DOM Physics Chunk** *(0 KB WebGL2)* | `dist/chunks/fluxfx-dom.js` (+ engine core) | `65.65 KB` | **`21.11 KB`** | DOM-only pages via Smart Loader (`23.49 KB` gz w/ loader) — **never downloads WebGL2** |
+| **Lazy WebGL2 Core Chunk** | `dist/chunks/fluxfx-webgl.js` (+ core & `WebGLQuad`) | `177.86 KB` | **`46.59 KB`** | Base shaders + `WebGLQuad` (incl. zero-copy video engine); heavy shaders lazy-fetch at `6.90–14.37 KB` gz |
+| **Tree-Shakeable Category Barrels** | `@votax572002/fluxfx/dom` / `@votax572002/fluxfx/webgl` | `155.6 / 254.7 KB` | **`49.96 / 69.05 KB`** | Un-shaken full DOM (11) / WebGL2 (10) barrels; named imports tree-shake unused effects (`sideEffects: false`) |
+| **Custom Element (`@votax572002/fluxfx/elements`)** | `dist/elements.js` | `54.54 KB` | **`17.48 KB`** | Standalone `<flux-pendulum>` DOM Web Component |
+| **Full Core / CDN / Astro** | `dist/index.js`, `dist/fluxfx.min.js`, `dist/astro.js` | `427.0–427.4 KB` | **`124.4–124.5 KB`** | All 21 effects (10 WebGL2 + 11 DOM) + zero-leak observer + zero-copy video textures |
+| **Full React Entry (`@votax572002/fluxfx/react`)** | `dist/react.js` | `445.98 KB` | **`129.57 KB`** | Typed components for all 21 effects + `useFX` (`'use client'`) |
 
-## Tree-Shaking / Minimal Bundle Import (~8.5–9.5 KB gzip)
+## Zero-Copy Video Textures (`v0.5.0`)
+
+Both `brush-reveal` and `fracture-surface-reveal` accept live `.mp4`/`.webm` URLs, child `<video>` elements, or `{ type: 'video', src, poster }` descriptors directly on `WebGLQuad`:
+
+- **Zero-Copy Driver Path & `rVFC` Pacing:** Keeps `UNPACK_FLIP_Y_WEBGL = 0` and `UNPACK_PREMULTIPLY_ALPHA_WEBGL = 0`, allocates immutable `gl.texStorage2D(RGBA8)` once, streams frames via `gl.texSubImage2D`, and paces settled draws strictly to decoded `requestVideoFrameCallback` frames (e.g. 29 uploads / 29 draws on a 60Hz display — ~50–75% lower GPU fill-rate).
+- **Analytical Mask-Coverage Gating:** Hidden Layer B videos remain paused with `0` GPU uploads until the first brush stroke or paper tear; Layer A auto-pauses on full reveal.
+- **Dual-Video PLL Sync & Single-Stream Modes:** Smooth `0.92–1.08×` playback-rate PLL lock for two separate videos, `videoLayout="side-by-side" | "top-bottom"` for 0ms single-decoder Split-Atlas reveals, and `lumaReveal="true"` for Rec.709 monochrome-to-color reveals.
+
+```html
+<!-- Image -> Video Brush Reveal (Layer B pauses at 0 GPU uploads until brushed) -->
+<div data-fx="brush-reveal"
+     data-fx-base-src="/poster.webp"
+     data-fx-reveal-src="/product-reel.mp4"
+     data-fx-auto-peek="false"
+     style="height: 440px;"></div>
+
+<!-- Single-Video Rec.709 Monochrome -> Color Paper Tear -->
+<div data-fx="fracture-surface-reveal"
+     data-fx-base-src="/cinema-color.mp4"
+     data-fx-video-poster="/cinema-poster.webp"
+     data-fx-luma-reveal="true"
+     style="height: 440px;"></div>
+
+<script defer src="https://cdn.jsdelivr.net/npm/@votax572002/fluxfx@0.5.0/dist/fluxfx-loader.min.js"></script>
+```
+
+Inspect live video telemetry at any time with `FluxFX.getVideoStats(el)` (`videoSlots`, `uploadCount`, `drawCount`, `pausedSlots`, `playingSlots`, `pllErrorMs`, `pllRate`).
+
+## Tree-Shaking / Minimal Bundle Import (~8.6–9.6 KB gzip)
 
 For Vite, Next.js, and Astro apps that only need 1–2 effects, import the empty core engine (`@votax572002/fluxfx/core`) plus individual effect subpaths (`@votax572002/fluxfx/effects/*`) instead of the full barrel. Your bundler ships **0 KB of WebGL2** for DOM-only effects:
 
@@ -47,7 +110,7 @@ import { magneticEffect } from '@votax572002/fluxfx/effects/magnetic';
 import { tilt3dEffect } from '@votax572002/fluxfx/effects/tilt-3d';
 
 FluxFX.register(magneticEffect).register(tilt3dEffect);
-FluxFX.init(); // ~9.50 KB gzipped total (0 KB WebGL2)
+FluxFX.init(); // ~9.65 KB gzipped total (0 KB WebGL2)
 ```
 
 You can also import named plugins directly from `@votax572002/fluxfx/dom` or `@votax572002/fluxfx/webgl` — unused effects tree-shake out automatically.
@@ -64,7 +127,7 @@ Drop `fluxfx-loader.min.js` once and mark elements with `data-fx`. DOM-only page
 <button hx-get="/card" hx-target="#slot" data-fx="magnetic">Load Card</button>
 <div id="slot"></div>
 
-<script defer src="https://cdn.jsdelivr.net/npm/@votax572002/fluxfx/dist/fluxfx-loader.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/@votax572002/fluxfx@0.5.0/dist/fluxfx-loader.min.js"></script>
 ```
 
 Prefer a single file with all 21 effects pre-bundled? Load `dist/fluxfx.min.js` instead. See the [HTMX, Alpine.js & Smart Loader guide](https://fluxfx.votax.website/docs/guides/htmx-alpine/).
@@ -108,37 +171,13 @@ if (element) {
 }
 ```
 
-`FluxFX.apply()` returns a cleanup function. The engine also exposes `init()`, `scan()`, `update()`, `destroyAll()`, `register()`, and `getStats()`.
+`FluxFX.apply()` returns a cleanup function. The engine also exposes `init()`, `scan()`, `update()`, `destroyElement()`, `pruneDisconnected()`, `startAutoObserve()`, `destroyAll()`, `register()`, `getStats()`, and `getVideoStats()`.
 
 For a small declarative scene schema covering selected effects, see [Declarative scenes (PoC)](docs/reference/declarative-scenes.md).
 
-## Cursor-tracking character & 360° scrub
-
-Use a sprite grid, video clip, or ordered frames with `motion-scrub` (`preset="gaze"` or `"product"`). Motion Scrub runs a 120Hz coupled eye-head spring with soft anatomical joint limits, `ImageBitmap` atlas pre-decoding, and `0%` idle CPU when settled.
-
-```tsx
-import { MotionScrub } from '@votax572002/fluxfx/react';
-
-export function CharacterHero() {
-  return (
-    <MotionScrub
-      preset="gaze"
-      spriteSrc="/images/avatar-poses.jpg"
-      cols={3}
-      rows={3}
-      frameCount={9}
-      style={{ minHeight: 420, position: 'relative', overflow: 'hidden' }}
-    />
-  );
-}
-```
-
-The HTML API uses `data-fx="motion-scrub"`; see the [Motion Scrub guide](https://fluxfx.votax.website/docs/effects/motion-scrub/) for source lists, 360° drag turntables, and touch fallback options.
-
-For a configurable, physics-based hanging swing and Hero Q&A Wipe, use the `pendulum` DOM effect via HTML attributes, the JavaScript API, `<FluxPendulum/>` in React, or `<flux-pendulum>` from `@votax572002/fluxfx/elements`. See [the Pendulum guide](https://fluxfx.votax.website/docs/effects/pendulum/).
-
 ## Documentation
 
+- [Copy-Paste UI Blocks (5 Free Sections)](https://fluxfx.votax.website/docs/blocks/)
 - [Getting started](https://fluxfx.votax.website/docs/getting-started/)
 - [All 21 effects gallery](https://fluxfx.votax.website/docs/effects/)
 - [HTMX, Alpine.js & Smart Loader guide](https://fluxfx.votax.website/docs/guides/htmx-alpine/)
@@ -165,6 +204,7 @@ Machine-readable documentation and the coding-agent skill are in [`docs/`](https
 **MIT License** — free and safe to embed in commercial websites, SaaS products, visual builders, and client themes.
 
 - [Documentation](https://fluxfx.votax.website/)
+- [Copy-Paste UI Blocks](https://fluxfx.votax.website/docs/blocks/)
 - [GitHub repository](https://github.com/votax-dev/fluxfx)
 - [npm package](https://www.npmjs.com/package/@votax572002/fluxfx)
 - [CodePen collection](https://codepen.io/collection/xejNko)
