@@ -1,7 +1,7 @@
 import { BufferPool } from './BufferPool';
 import { performanceGuard, type ProtectionTier } from './PerformanceGuard';
 import { DynamicResolution } from './DynamicResolution';
-import { scheduleIdleTask } from './lcp';
+import { isVideoUrl, scheduleIdleTask } from './lcp';
 import { registerWebGLBridge } from './webglRegistry';
 import { adaptPaletteForSurface, adaptPaletteForTheme, detectElementIsDark, getElementSurfaceRgba, toHexColor, type RgbTuple } from './color';
 import {
@@ -10,7 +10,41 @@ import {
     WORKER_VERTEX_SHADER,
 } from './OffscreenWorker';
 import { DEFAULT_VERTEX_SHADER, ShaderCache } from './ShaderCache';
-import type { LayerMode, PerformanceOptions, QualityLevel, ThemeMode, UniformValue } from './types';
+import type {
+    FXVideoStats,
+    LayerMode,
+    MediaTextureSource,
+    PerformanceOptions,
+    QualityLevel,
+    ThemeMode,
+    UniformValue,
+} from './types';
+
+export type WebGLVideoStats = FXVideoStats;
+
+interface VideoFrameMetadataLike {
+    mediaTime?: number;
+}
+
+type HTMLVideoElementWithRVFC = HTMLVideoElement;
+
+interface VideoSlot {
+    name: string;
+    key: string;
+    video: HTMLVideoElementWithRVFC;
+    owned: boolean;
+    unit: number;
+    tex: WebGLTexture | null;
+    allocatedW: number;
+    allocatedH: number;
+    dirty: boolean;
+    hasUploadedFirstFrame: boolean;
+    lastMediaTime: number;
+    rvfcId: number | null;
+    usesRvfc: boolean;
+    layerVisible: boolean;
+    cleanupListeners: () => void;
+}
 
 export interface WebGLQuadOptions extends PerformanceOptions {
     fragmentShader: string;
@@ -45,7 +79,13 @@ export interface WebGLQuadOptions extends PerformanceOptions {
     adaptToSurface?: boolean;
     overlayOpacity?: number;
     uniforms?: Record<string, UniformValue>;
-    textures?: Record<string, string>;
+    textures?: Record<string, MediaTextureSource>;
+    /** Enable Proportional Phase-Locked Loop sync when 2 separate videos are active (default: true) */
+    videoSync?: boolean;
+    /** Enable analytical coverage gating so hidden video layers pause decode & upload until revealed (default: false) */
+    videoCoverageGating?: boolean;
+    /** Optional initial [layerAVisible, layerBVisible] hint so hidden Layer B videos never decode before first interaction */
+    initialLayerVisibility?: [boolean, boolean];
     interactive?: boolean;
 }
 
@@ -321,8 +361,16 @@ export class WebGLQuad {
         { url: string; img: HTMLImageElement; width: number; height: number }
     >();
     private mainTextures = new Map<string, { unit: number; tex: WebGLTexture }>();
+    private videoSlots = new Map<string, VideoSlot>();
     private textureLoadTokens = new Map<string, number>();
     private nextTextureUnit = 1;
+    private layerAVisible = true;
+    private layerBVisible = true;
+    private externalPhysicsActive = false;
+    private videoUploadCount = 0;
+    private videoDrawCount = 0;
+    private lastPllErrorMs = 0;
+    private lastPllRate = 1.0;
     private mouse = BufferPool.acquireVec2(0.5, 0.5);
     private targetMouse = BufferPool.acquireVec2(0.5, 0.5);
     private mouseVel = BufferPool.acquireVec2(0, 0);
@@ -396,20 +444,48 @@ export class WebGLQuad {
     private fallbackRevealRaf = 0;
     private managedFallbacks: Array<{ el: HTMLElement; origOpacity: string; origPointer: string; origTransition: string }> = [];
 
+    private hasNonEmptyTextureSource(src: MediaTextureSource | undefined): boolean {
+        if (!src) return false;
+        if (typeof src === 'string') return src.trim() !== '';
+        if (typeof HTMLVideoElement !== 'undefined' && src instanceof HTMLVideoElement) return true;
+        if (typeof src === 'object' && 'src' in src && typeof src.src === 'string') {
+            return src.src.trim() !== '';
+        }
+        return false;
+    }
+
+    private isVideoTextureSource(src: MediaTextureSource | undefined): boolean {
+        if (!src) return false;
+        if (typeof HTMLVideoElement !== 'undefined' && src instanceof HTMLVideoElement) return true;
+        if (typeof src === 'object' && 'type' in src) {
+            return src.type === 'video';
+        }
+        if (typeof src === 'string') return isVideoUrl(src);
+        return false;
+    }
+
+    private hasAnyVideoSourceInMap(textures?: Record<string, MediaTextureSource>): boolean {
+        if (!textures) return false;
+        for (const val of Object.values(textures)) {
+            if (this.isVideoTextureSource(val)) return true;
+        }
+        return false;
+    }
+
     private detectReadyTextureName(
         explicit: string | null | undefined,
-        textures?: Record<string, string>
+        textures?: Record<string, MediaTextureSource>
     ): string | null {
         if (explicit !== undefined) {
             if (!explicit) return null;
-            if (!textures || (textures[explicit] && textures[explicit].trim() !== '')) {
+            if (!textures || this.hasNonEmptyTextureSource(textures[explicit])) {
                 return explicit;
             }
             return null;
         }
         if (!textures) return null;
-        if (textures.uBaseTex && textures.uBaseTex.trim() !== '') return 'uBaseTex';
-        if (textures.uTopTex && textures.uTopTex.trim() !== '') return 'uTopTex';
+        if (this.hasNonEmptyTextureSource(textures.uBaseTex)) return 'uBaseTex';
+        if (this.hasNonEmptyTextureSource(textures.uTopTex)) return 'uTopTex';
         return null;
     }
 
@@ -534,7 +610,10 @@ export class WebGLQuad {
 
         const { minDpr, maxDpr } = this.resolveDprBounds();
         const enableDynamicRes = this.options.dynamicResolution ?? true;
-        const preferOffscreen = this.options.offscreen ?? true;
+        const preferOffscreen =
+            this.videoSlots.size > 0 || this.hasAnyVideoSourceInMap(this.options.textures)
+                ? false
+                : (this.options.offscreen ?? true);
 
         if (WebGLQuad.ensureContextBudget(this, false)) {
             if (preferOffscreen && supportsOffscreenCanvas()) {
@@ -544,6 +623,7 @@ export class WebGLQuad {
             }
             this.reuploadLoadedTextures();
             this.syncDocVisibilityListener();
+            this.syncVideoPlayback();
             this.wakeCallback?.();
         } else {
             this.isBudgetSuspended = true;
@@ -561,6 +641,10 @@ export class WebGLQuad {
         this.feedbackFloat = options.feedbackFloat ?? true;
         this.progressive = options.progressive ?? true;
         this.deferGpu = options.deferGpu ?? true;
+        if (Array.isArray(options.initialLayerVisibility)) {
+            this.layerAVisible = Boolean(options.initialLayerVisibility[0]);
+            this.layerBVisible = Boolean(options.initialLayerVisibility[1]);
+        }
         this.readyTextureName = this.detectReadyTextureName(options.readyTexture, options.textures);
 
         WebGLQuad.instances.add(this);
@@ -743,7 +827,13 @@ export class WebGLQuad {
         const deviceDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
         const isRetina = deviceDpr >= 1.5;
 
-        const baseMax = this.options.maxDpr ?? Math.min(deviceDpr, cap.max);
+        let baseMax = this.options.maxDpr ?? Math.min(deviceDpr, cap.max);
+        // Nyquist mobile DPR cap: prevents shading 3x pixels over 720p video on phones (<= 768px)
+        const hasVideo =
+            this.videoSlots.size > 0 || this.hasAnyVideoSourceInMap(this.options.textures);
+        if (hasVideo && typeof window !== 'undefined' && (window.innerWidth || 1024) <= 768) {
+            baseMax = Math.min(baseMax, 1.5);
+        }
         const defaultMin = isRetina ? cap.retinaMin : cap.min;
         const baseMin = this.options.minDpr ?? Math.min(defaultMin, baseMax);
 
@@ -835,10 +925,11 @@ export class WebGLQuad {
 
     private syncDocVisibilityListener(): void {
         if (typeof document === 'undefined') return;
-        if (this.isOffscreen && !this.hasDocVisibilityListener) {
+        const needsListener = this.isOffscreen || this.videoSlots.size > 0;
+        if (needsListener && !this.hasDocVisibilityListener) {
             document.addEventListener('visibilitychange', this.handleDocVisibility);
             this.hasDocVisibilityListener = true;
-        } else if (!this.isOffscreen && this.hasDocVisibilityListener) {
+        } else if (!needsListener && this.hasDocVisibilityListener) {
             document.removeEventListener('visibilitychange', this.handleDocVisibility);
             this.hasDocVisibilityListener = false;
         }
@@ -899,6 +990,7 @@ export class WebGLQuad {
         if (this.isDestroyed || this.isBudgetSuspended) return;
         this.isBudgetSuspended = true;
         this.resetFrameTracking();
+        this.syncVideoPlayback();
 
         this.canvas.removeEventListener('webglcontextlost', this.handleContextLost, false);
         this.canvas.removeEventListener('webglcontextrestored', this.handleContextRestored, false);
@@ -948,7 +1040,10 @@ export class WebGLQuad {
 
         const { minDpr, maxDpr } = this.resolveDprBounds();
         const enableDynamicRes = this.options.dynamicResolution ?? true;
-        const preferOffscreen = this.options.offscreen ?? true;
+        const preferOffscreen =
+            this.videoSlots.size > 0 || this.hasAnyVideoSourceInMap(this.options.textures)
+                ? false
+                : (this.options.offscreen ?? true);
 
         this.isBudgetSuspended = false;
         this.isContextLost = false;
@@ -962,6 +1057,7 @@ export class WebGLQuad {
         this.reuploadLoadedTextures();
 
         this.syncDocVisibilityListener();
+        this.syncVideoPlayback();
         this.wakeCallback?.();
         return this.countedContext;
     }
@@ -1961,6 +2057,12 @@ export class WebGLQuad {
         this.feedbackProgramEntry = null;
         this.pingPong = null;
         this.mainTextures.clear();
+        this.videoSlots.forEach((slot) => {
+            slot.tex = null;
+            slot.allocatedW = 0;
+            slot.allocatedH = 0;
+            slot.dirty = true;
+        });
         this.vao = null;
         this.vbo = null;
         this.wakeCallback?.();
@@ -2121,6 +2223,23 @@ export class WebGLQuad {
         const rafDeltaMs = this.lastRenderNow ? Math.min(now - this.lastRenderNow, 100) : 16.67;
         this.lastRenderNow = now;
 
+        const hasVideos = this.videoSlots.size > 0;
+        let videoDirty = false;
+        let physicsActive = true;
+
+        if (hasVideos) {
+            this.pollFallbackVideoFrames();
+            this.syncDualVideoPll();
+            videoDirty = this.uploadDirtyVideoSlots();
+            physicsActive = this.isVideoPhysicsActive();
+
+            // Dual-Clock Temporal Gate: shouldRender = physicsActive || videoDirty
+            // When physics settle, renders strictly at video native 24/30fps instead of 60/120Hz!
+            if (!physicsActive && !videoDirty) {
+                return;
+            }
+        }
+
         if (this.prevFrameDrew) {
             if (this.dynamicRes && this.dynamicRes.recordFrame(rafDeltaMs, now)) {
                 this.needsResize = true;
@@ -2132,8 +2251,15 @@ export class WebGLQuad {
         const targetFps = isBoosted ? this.activeFps : this.ambientFps;
         const minIntervalMs = 1000 / targetFps - 2.0;
 
-        if (this.lastDrawNow > 0 && now - this.lastDrawNow < minIntervalMs) {
-            return;
+        // If triggered directly by a newly decoded rVFC video frame while settled, draw immediately without skipping it
+        if (!(hasVideos && videoDirty && !physicsActive)) {
+            if (this.lastDrawNow > 0 && now - this.lastDrawNow < minIntervalMs) {
+                return;
+            }
+        }
+
+        if (hasVideos) {
+            this.videoDrawCount++;
         }
 
         const rawDrawDeltaMs = this.lastDrawNow ? now - this.lastDrawNow : 1000 / targetFps;
@@ -2400,8 +2526,10 @@ export class WebGLQuad {
                 this.needsResize = false;
                 this.applyCanvasSize();
             }
+            this.uploadDirtyVideoSlots(true);
             this.drawMainThreadFrame();
         }
+        this.syncVideoPlayback();
         this.wakeCallback?.();
     }
 
@@ -2626,6 +2754,13 @@ export class WebGLQuad {
     }
 
     private handleDocVisibility = (): void => {
+        if (this.isDestroyed) return;
+        if (this.videoSlots.size > 0) {
+            this.syncVideoPlayback();
+            if (!document.hidden && !this.isPaused && !this.isHiddenByViewport) {
+                this.wakeCallback?.();
+            }
+        }
         if (!this.isOffscreen || !this.worker) return;
         if (document.hidden) {
             this.resetFrameTracking();
@@ -2695,6 +2830,7 @@ export class WebGLQuad {
                     if (this.isOffscreen && this.worker) {
                         this.worker.postMessage({ type: visible && !this.isPaused ? 'resume' : 'pause' });
                     }
+                    this.syncVideoPlayback();
                     this.wakeCallback?.();
                 },
                 { rootMargin: '80px' }
@@ -2746,8 +2882,60 @@ export class WebGLQuad {
         this.setUniform(uniformName, [rgb[0], rgb[1], rgb[2]]);
     }
 
+    public get hasVideo(): boolean {
+        return this.videoSlots.size > 0;
+    }
+
+    public setLayerVisibility(layerAVisible: boolean, layerBVisible: boolean): void {
+        if (this.layerAVisible === layerAVisible && this.layerBVisible === layerBVisible) return;
+        this.layerAVisible = layerAVisible;
+        this.layerBVisible = layerBVisible;
+        let wokeAny = false;
+        this.videoSlots.forEach((slot) => {
+            const wasVisible = slot.layerVisible;
+            const nowVisible = this.resolveLayerVisible(slot.name);
+            slot.layerVisible = nowVisible;
+            if (!wasVisible && nowVisible) {
+                if (slot.video.readyState >= 2) {
+                    slot.dirty = true;
+                }
+                wokeAny = true;
+            }
+        });
+        this.syncVideoPlayback();
+        if (wokeAny) {
+            this.wakeCallback?.();
+        }
+    }
+
+    public setPhysicsActive(active: boolean): void {
+        const changed = this.externalPhysicsActive !== active;
+        this.externalPhysicsActive = active;
+        if (changed && active) {
+            this.wakeCallback?.();
+        }
+    }
+
+    public getVideoStats(): WebGLVideoStats {
+        let pausedSlots = 0;
+        let playingSlots = 0;
+        this.videoSlots.forEach((slot) => {
+            if (slot.video.paused) pausedSlots++;
+            else playingSlots++;
+        });
+        return {
+            videoSlots: this.videoSlots.size,
+            uploadCount: this.videoUploadCount,
+            drawCount: this.videoDrawCount,
+            pausedSlots,
+            playingSlots,
+            pllErrorMs: this.lastPllErrorMs,
+            pllRate: this.lastPllRate,
+        };
+    }
+
     public get isIdle(): boolean {
-        return (
+        if (
             this.isDestroyed ||
             this.pendingGpuInit ||
             this.isOffscreen ||
@@ -2757,7 +2945,22 @@ export class WebGLQuad {
             this.isContextLost ||
             this.isSurvivalSuspended ||
             this.isBudgetSuspended
-        );
+        ) {
+            return true;
+        }
+        if (this.videoSlots.size > 0) {
+            // If any playing video lacks requestVideoFrameCallback, keep ticker polling it
+            let hasPlayingFallbackVideo = false;
+            this.videoSlots.forEach((slot) => {
+                if (this.shouldVideoSlotPlay(slot) && !slot.usesRvfc) {
+                    hasPlayingFallbackVideo = true;
+                }
+            });
+            if (hasPlayingFallbackVideo) return false;
+            // With rVFC active, sleep between native video frames; rVFC wakes ticker directly on new frames!
+            return !this.hasDirtyVideoSlot() && !this.isVideoPhysicsActive();
+        }
+        return false;
     }
 
     public onWake(cb: (() => void) | null): void {
@@ -2769,6 +2972,7 @@ export class WebGLQuad {
         this.isPaused = true;
         this.resetFrameTracking();
         this.handlePointerLeave();
+        this.syncVideoPlayback();
         if (this.isOffscreen && this.worker) {
             this.worker.postMessage({ type: 'pause' });
         }
@@ -2788,6 +2992,7 @@ export class WebGLQuad {
             this.restoreContextFromBudget();
             return;
         }
+        this.syncVideoPlayback();
         if (this.isOffscreen && this.worker && !this.isHiddenByViewport) {
             this.worker.postMessage({ type: 'resume' });
         } else if (this.isReducedMotion && !this.isHiddenByViewport) {
@@ -2797,6 +3002,7 @@ export class WebGLQuad {
             }
             this.drawMainThreadFrame();
         }
+        this.wakeCallback?.();
     }
 
     public destroy(): void {
@@ -2893,6 +3099,7 @@ export class WebGLQuad {
             this.worker = null;
         }
 
+        this.destroyAllVideoSlots();
         this.releaseMainThreadContext(false);
 
         this.markContextReleased();
@@ -2923,6 +3130,12 @@ export class WebGLQuad {
     private destroyMainTextures(): void {
         if (!this.gl || this.mainTextures.size === 0) {
             this.mainTextures.clear();
+            this.videoSlots.forEach((slot) => {
+                slot.tex = null;
+                slot.allocatedW = 0;
+                slot.allocatedH = 0;
+                slot.dirty = true;
+            });
             return;
         }
         const gl = this.gl;
@@ -2930,6 +3143,12 @@ export class WebGLQuad {
             gl.deleteTexture(entry.tex);
         });
         this.mainTextures.clear();
+        this.videoSlots.forEach((slot) => {
+            slot.tex = null;
+            slot.allocatedW = 0;
+            slot.allocatedH = 0;
+            slot.dirty = true;
+        });
     }
 
     private bindMainTextures(
@@ -3040,15 +3259,483 @@ export class WebGLQuad {
         }
     }
 
+    private resolveLayerVisible(name: string): boolean {
+        if (!this.options.videoCoverageGating) return true;
+        if (name === 'uBaseTex' || name === 'uTopTex') return this.layerAVisible;
+        if (name === 'uRevealTex' || name === 'uBottomTex') return this.layerBVisible;
+        return true;
+    }
+
+    private isVideoPhysicsActive(): boolean {
+        return (
+            this.externalPhysicsActive ||
+            this.mouseDown > 0.5 ||
+            this.targetMouseActive > 0.5 ||
+            this.mouseActive > 0.005 ||
+            this.needsResize
+        );
+    }
+
+    private shouldVideoSlotPlay(slot: VideoSlot): boolean {
+        if (
+            this.isDestroyed ||
+            this.isPaused ||
+            this.isHiddenByViewport ||
+            this.isReducedMotion ||
+            this.isBudgetSuspended ||
+            this.isSurvivalSuspended
+        ) {
+            return false;
+        }
+        if (typeof document !== 'undefined' && document.hidden) {
+            return false;
+        }
+        return slot.layerVisible;
+    }
+
+    private cancelSlotRvfc(slot: VideoSlot): void {
+        if (slot.rvfcId !== null && typeof slot.video.cancelVideoFrameCallback === 'function') {
+            try {
+                slot.video.cancelVideoFrameCallback(slot.rvfcId);
+            } catch {
+                // ignore stale callback cancel
+            }
+        }
+        slot.rvfcId = null;
+    }
+
+    private scheduleSlotRvfc(slot: VideoSlot): void {
+        if (this.isDestroyed || !slot.usesRvfc || slot.rvfcId !== null) return;
+        const fn = slot.video.requestVideoFrameCallback;
+        if (typeof fn !== 'function') return;
+
+        slot.rvfcId = fn.call(slot.video, (_now: number, meta: VideoFrameMetadataLike) => {
+            slot.rvfcId = null;
+            if (this.isDestroyed || this.videoSlots.get(slot.name) !== slot) return;
+            const mt = typeof meta?.mediaTime === 'number' ? meta.mediaTime : slot.video.currentTime;
+            if (!slot.hasUploadedFirstFrame || Math.abs(mt - slot.lastMediaTime) > 1e-5) {
+                slot.lastMediaTime = mt;
+                slot.dirty = true;
+                this.wakeCallback?.();
+            }
+            if (this.shouldVideoSlotPlay(slot) && !slot.video.paused) {
+                this.scheduleSlotRvfc(slot);
+            }
+        });
+    }
+
+    private syncVideoPlayback(): void {
+        if (this.videoSlots.size === 0) return;
+        this.videoSlots.forEach((slot) => {
+            const wantPlay = this.shouldVideoSlotPlay(slot);
+            if (wantPlay) {
+                if (slot.video.paused) {
+                    if (slot.video.preload === 'none') {
+                        slot.video.preload = 'auto';
+                    }
+                    const p = slot.video.play();
+                    if (p && typeof p.catch === 'function') {
+                        p.catch(() => {
+                            // Autoplay blocked; first frame/poster stays visible until user gesture
+                        });
+                    }
+                }
+                if (slot.usesRvfc) {
+                    this.scheduleSlotRvfc(slot);
+                }
+            } else {
+                this.cancelSlotRvfc(slot);
+                if (!slot.video.paused) {
+                    slot.video.pause();
+                }
+            }
+        });
+    }
+
+    private pollFallbackVideoFrames(): void {
+        this.videoSlots.forEach((slot) => {
+            if (slot.usesRvfc || !slot.layerVisible || slot.video.paused) return;
+            if (slot.video.readyState < 2) return;
+            const ct = slot.video.currentTime;
+            if (!slot.hasUploadedFirstFrame || Math.abs(ct - slot.lastMediaTime) > 1e-4) {
+                slot.lastMediaTime = ct;
+                slot.dirty = true;
+            }
+        });
+    }
+
+    private hasDirtyVideoSlot(): boolean {
+        let dirty = false;
+        this.videoSlots.forEach((slot) => {
+            if (slot.dirty && slot.layerVisible) {
+                dirty = true;
+            }
+        });
+        return dirty;
+    }
+
+    /**
+     * Proportional Phase-Locked Loop (PLL) dual-video synchronization:
+     * - Deadband |e| < 16ms -> rate = 1.0 (zero jitter)
+     * - Drift 16ms..250ms -> smoothly modulate slave.playbackRate in [0.92, 1.08] (zero keyframe seek stutter)
+     * - Large desync > 250ms (e.g. tab return) -> single hard seek
+     */
+    private syncDualVideoPll(): void {
+        if (this.options.videoSync === false || this.videoSlots.size < 2) return;
+        const masterSlot = this.videoSlots.get('uBaseTex') ?? this.videoSlots.get('uTopTex');
+        const slaveSlot = this.videoSlots.get('uRevealTex') ?? this.videoSlots.get('uBottomTex');
+        if (!masterSlot || !slaveSlot || masterSlot === slaveSlot) return;
+
+        const m = masterSlot.video;
+        const s = slaveSlot.video;
+        if (m.paused || s.paused || m.readyState < 2 || s.readyState < 2) {
+            if (s.playbackRate !== 1.0) s.playbackRate = 1.0;
+            this.lastPllRate = 1.0;
+            return;
+        }
+
+        let err = m.currentTime - s.currentTime;
+        const dur = Number.isFinite(m.duration) && m.duration > 0.5 ? m.duration : 0;
+        if (dur > 0 && Math.abs(err) > dur * 0.5) {
+            err = err > 0 ? err - dur : err + dur;
+        }
+        this.lastPllErrorMs = Math.round(err * 10000) / 10;
+
+        const absErr = Math.abs(err);
+        if (absErr < 0.016) {
+            if (s.playbackRate !== 1.0) s.playbackRate = 1.0;
+            this.lastPllRate = 1.0;
+        } else if (absErr <= 0.25) {
+            const rate = Math.max(0.92, Math.min(1.08, 1.0 + 1.5 * err));
+            s.playbackRate = rate;
+            this.lastPllRate = Math.round(rate * 1000) / 1000;
+        } else {
+            try {
+                s.currentTime = m.currentTime;
+            } catch {
+                // ignore seek error while buffering
+            }
+            s.playbackRate = 1.0;
+            this.lastPllRate = 1.0;
+        }
+    }
+
+    /**
+     * Zero-Copy GPU Video Upload:
+     * - Keeps UNPACK_FLIP_Y_WEBGL = false and UNPACK_PREMULTIPLY_ALPHA_WEBGL = false (preserves hardware fast path)
+     * - Allocates immutable storage once via gl.texStorage2D(TEXTURE_2D, 1, RGBA8, w, h)
+     * - Streams decoded frames strictly via gl.texSubImage2D
+     */
+    private uploadVideoSlotFrame(slot: VideoSlot, forceEvenIfHidden = false): boolean {
+        if (this.isDestroyed || !this.gl || this.isContextLost) return false;
+        if (!forceEvenIfHidden && !slot.layerVisible) return false;
+
+        const video = slot.video;
+        if (video.readyState < 2) return false;
+        const w = video.videoWidth || 0;
+        const h = video.videoHeight || 0;
+        if (w <= 0 || h <= 0) return false;
+
+        const gl = this.gl;
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+
+        const sizeUniform = `${slot.name}Size`;
+        const readyUniform = `${slot.name}Ready`;
+        const isVideoUniform = `${slot.name}IsVideo`;
+
+        if (!slot.tex || slot.allocatedW !== w || slot.allocatedH !== h) {
+            const prev = this.mainTextures.get(slot.name);
+            if (prev) {
+                gl.deleteTexture(prev.tex);
+            } else if (slot.tex) {
+                gl.deleteTexture(slot.tex);
+            }
+            const tex = gl.createTexture();
+            if (!tex) return false;
+            gl.activeTexture(gl.TEXTURE0 + slot.unit);
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+            slot.tex = tex;
+            slot.allocatedW = w;
+            slot.allocatedH = h;
+            this.mainTextures.set(slot.name, { unit: slot.unit, tex });
+            this.customUniforms.set(sizeUniform, [w, h]);
+        } else {
+            gl.activeTexture(gl.TEXTURE0 + slot.unit);
+            gl.bindTexture(gl.TEXTURE_2D, slot.tex);
+        }
+
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, video);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+
+        slot.dirty = false;
+        slot.hasUploadedFirstFrame = true;
+        this.videoUploadCount++;
+
+        this.customUniforms.set(readyUniform, 1.0);
+        this.customUniforms.set(isVideoUniform, 1.0);
+        this.customUniforms.set('uVideoFlipY', 1.0);
+        return true;
+    }
+
+    private uploadDirtyVideoSlots(forceFirstFrame = false): boolean {
+        let uploadedAny = false;
+        this.videoSlots.forEach((slot) => {
+            if (slot.dirty || (forceFirstFrame && !slot.hasUploadedFirstFrame)) {
+                if (this.uploadVideoSlotFrame(slot, forceFirstFrame)) {
+                    uploadedAny = true;
+                }
+            }
+        });
+        return uploadedAny;
+    }
+
+    private disposeVideoSlot(name: string): void {
+        const slot = this.videoSlots.get(name);
+        if (!slot) return;
+        this.cancelSlotRvfc(slot);
+        slot.cleanupListeners();
+        if (slot.owned) {
+            try {
+                slot.video.pause();
+                slot.video.removeAttribute('src');
+                slot.video.load();
+            } catch {
+                // ignore teardown error
+            }
+        }
+        this.videoSlots.delete(name);
+        this.customUniforms.set(`${name}IsVideo`, 0.0);
+        if (this.videoSlots.size === 0) {
+            this.customUniforms.set('uVideoFlipY', 0.0);
+            this.syncDocVisibilityListener();
+        }
+    }
+
+    private destroyAllVideoSlots(): void {
+        const names = Array.from(this.videoSlots.keys());
+        for (let i = 0; i < names.length; i++) {
+            this.disposeVideoSlot(names[i]);
+        }
+    }
+
+    private findReusableDomVideo(resolvedUrl: string): HTMLVideoElement | null {
+        if (typeof window === 'undefined') return null;
+        const videos = this.container.querySelectorAll<HTMLVideoElement>('video');
+        for (let i = 0; i < videos.length; i++) {
+            const v = videos[i];
+            const srcAttr = v.getAttribute('src') || v.querySelector('source')?.getAttribute('src') || '';
+            const candidate = v.currentSrc || (srcAttr ? this.resolveTextureUrl(srcAttr) : '');
+            if (candidate && candidate === resolvedUrl) {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    private mountVideoTextureSlot(
+        name: string,
+        source: MediaTextureSource,
+        token: number
+    ): void {
+        if (typeof document === 'undefined') return;
+
+        // Video textures require main-thread WebGL2 zero-copy path
+        if (this.isOffscreen) {
+            const { minDpr, maxDpr } = this.resolveDprBounds();
+            this.fallbackToMainThread(
+                this.options,
+                minDpr,
+                maxDpr,
+                this.options.dynamicResolution ?? true
+            );
+        }
+
+        let unit = this.textureUnits.get(name);
+        if (unit === undefined) {
+            unit = this.nextTextureUnit++;
+            this.textureUnits.set(name, unit);
+        }
+
+        let video: HTMLVideoElementWithRVFC;
+        let owned = false;
+        let key = '';
+        let posterUrl = '';
+
+        if (typeof HTMLVideoElement !== 'undefined' && source instanceof HTMLVideoElement) {
+            video = source as HTMLVideoElementWithRVFC;
+            owned = false;
+            key = video.currentSrc || video.src || `__video_el_${name}`;
+            posterUrl = video.poster || '';
+        } else {
+            const rawSrc = typeof source === 'string' ? source : source.src;
+            const resolved = this.resolveTextureUrl(rawSrc);
+            key = resolved;
+            posterUrl =
+                typeof source === 'object' && 'poster' in source && typeof source.poster === 'string'
+                    ? source.poster.trim()
+                    : '';
+
+            const existingDom = this.findReusableDomVideo(resolved);
+            if (existingDom) {
+                video = existingDom as HTMLVideoElementWithRVFC;
+                owned = false;
+                if (!posterUrl && existingDom.poster) posterUrl = existingDom.poster;
+            } else {
+                video = document.createElement('video') as HTMLVideoElementWithRVFC;
+                owned = true;
+                video.muted = true;
+                video.defaultMuted = true;
+                video.playsInline = true;
+                video.setAttribute('playsinline', '');
+                video.setAttribute('webkit-playsinline', '');
+                video.loop = true;
+                const initialVis = this.resolveLayerVisible(name);
+                video.preload = this.options.videoCoverageGating && !initialVis ? 'none' : 'auto';
+                if (!/^(data:|blob:)/i.test(resolved)) {
+                    try {
+                        const parsed = new URL(resolved, window.location.href);
+                        if (parsed.origin !== window.location.origin) {
+                            video.crossOrigin = 'anonymous';
+                        }
+                    } catch {
+                        // ignore invalid URL parse
+                    }
+                }
+                video.src = resolved;
+            }
+        }
+
+        // Enforce mobile autoplay compliance even on adopted DOM <video>
+        video.muted = true;
+        video.playsInline = true;
+        video.loop = true;
+
+        // If an explicit poster is supplied, upload it immediately for instant LCP while video metadata loads
+        if (posterUrl && typeof Image !== 'undefined') {
+            const resolvedPoster = this.resolveTextureUrl(posterUrl);
+            const pImg = new Image();
+            if (!/^(data:|blob:)/i.test(resolvedPoster)) {
+                try {
+                    const parsed = new URL(resolvedPoster, window.location.href);
+                    if (parsed.origin !== window.location.origin) pImg.crossOrigin = 'anonymous';
+                } catch {
+                    // ignore
+                }
+            }
+            pImg.onload = () => {
+                if (this.isDestroyed || this.textureLoadTokens.get(name) !== token) return;
+                const activeSlot = this.videoSlots.get(name);
+                if (activeSlot && activeSlot.hasUploadedFirstFrame) return;
+                this.uploadImageTexture(name, pImg, pImg.naturalWidth || 1, pImg.naturalHeight || 1);
+            };
+            pImg.src = resolvedPoster;
+        }
+
+        const slot: VideoSlot = {
+            name,
+            key,
+            video,
+            owned,
+            unit,
+            tex: null,
+            allocatedW: 0,
+            allocatedH: 0,
+            dirty: false,
+            hasUploadedFirstFrame: false,
+            lastMediaTime: -1,
+            rvfcId: null,
+            usesRvfc: typeof video.requestVideoFrameCallback === 'function',
+            layerVisible: this.resolveLayerVisible(name),
+            cleanupListeners: () => {},
+        };
+
+        const onMetadataOrFrame = () => {
+            if (this.isDestroyed || this.textureLoadTokens.get(name) !== token) return;
+            if (video.videoWidth > 0 && video.videoHeight > 0) {
+                this.customUniforms.set(`${name}Size`, [video.videoWidth, video.videoHeight]);
+            }
+            if (video.readyState >= 2) {
+                if (slot.layerVisible) {
+                    slot.dirty = true;
+                    // Upload initial crisp frame for visible layer (including reduced-motion static preview)
+                    if (this.uploadVideoSlotFrame(slot, true) && !this.isPaused && !this.isHiddenByViewport) {
+                        this.drawMainThreadFrame();
+                    }
+                    this.syncVideoPlayback();
+                    this.wakeCallback?.();
+                } else if (!this.options.videoCoverageGating && (name === 'uBaseTex' || name === 'uTopTex')) {
+                    slot.dirty = true;
+                    if (this.uploadVideoSlotFrame(slot, true) && !this.isPaused && !this.isHiddenByViewport) {
+                        this.drawMainThreadFrame();
+                    }
+                    this.wakeCallback?.();
+                }
+            }
+        };
+
+        const onPlay = () => {
+            if (this.isDestroyed || this.textureLoadTokens.get(name) !== token) return;
+            if (slot.usesRvfc) this.scheduleSlotRvfc(slot);
+            this.wakeCallback?.();
+        };
+
+        const onError = () => {
+            if (this.isDestroyed || this.textureLoadTokens.get(name) !== token) return;
+            console.warn(`[FluxFX] Failed to load video texture "${name}" from: ${key}`);
+        };
+
+        video.addEventListener('loadedmetadata', onMetadataOrFrame);
+        video.addEventListener('loadeddata', onMetadataOrFrame);
+        video.addEventListener('canplay', onMetadataOrFrame);
+        video.addEventListener('play', onPlay);
+        video.addEventListener('error', onError);
+
+        slot.cleanupListeners = () => {
+            video.removeEventListener('loadedmetadata', onMetadataOrFrame);
+            video.removeEventListener('loadeddata', onMetadataOrFrame);
+            video.removeEventListener('canplay', onMetadataOrFrame);
+            video.removeEventListener('play', onPlay);
+            video.removeEventListener('error', onError);
+        };
+
+        this.videoSlots.set(name, slot);
+        this.customUniforms.set(`${name}IsVideo`, 1.0);
+        this.customUniforms.set('uVideoFlipY', 1.0);
+        this.syncDocVisibilityListener();
+        this.syncDprBounds();
+
+        if (video.readyState >= 2) {
+            onMetadataOrFrame();
+        } else if (slot.layerVisible) {
+            this.syncVideoPlayback();
+        }
+    }
+
     private reuploadLoadedTextures(): void {
         this.loadedImages.forEach((entry, name) => {
-            this.uploadImageTexture(name, entry.img, entry.width, entry.height);
+            if (!this.videoSlots.has(name)) {
+                this.uploadImageTexture(name, entry.img, entry.width, entry.height);
+            }
+        });
+        this.videoSlots.forEach((slot) => {
+            slot.tex = null;
+            slot.allocatedW = 0;
+            slot.allocatedH = 0;
+            slot.dirty = true;
+            this.uploadVideoSlotFrame(slot, true);
         });
     }
 
     private clearTextureSlot(name: string): void {
         this.textureUrls.delete(name);
         this.loadedImages.delete(name);
+        this.disposeVideoSlot(name);
         this.textureLoadTokens.set(name, (this.textureLoadTokens.get(name) ?? 0) + 1);
         this.customUniforms.set(`${name}Ready`, 0.0);
 
@@ -3089,7 +3776,20 @@ export class WebGLQuad {
         return null;
     }
 
-    private syncTexturesFromOptions(textures?: Record<string, string>): void {
+    private resolveSourceKey(source: MediaTextureSource | undefined): string {
+        if (!source) return '';
+        if (typeof source === 'string') return source.trim() ? this.resolveTextureUrl(source) : '';
+        if (typeof HTMLVideoElement !== 'undefined' && source instanceof HTMLVideoElement) {
+            return `video-el:${source.currentSrc || source.src || 'inline'}`;
+        }
+        if (typeof source === 'object' && 'type' in source && 'src' in source && typeof source.src === 'string') {
+            const r = source.src.trim() ? this.resolveTextureUrl(source.src) : '';
+            return r ? `${source.type}:${r}` : '';
+        }
+        return '';
+    }
+
+    private syncTexturesFromOptions(textures?: Record<string, MediaTextureSource>): void {
         if (!textures || typeof window === 'undefined' || typeof Image === 'undefined') return;
 
         // Refresh readyTextureName if textures were dynamically updated
@@ -3097,12 +3797,12 @@ export class WebGLQuad {
             this.readyTextureName = this.detectReadyTextureName(this.options.readyTexture, textures);
         }
 
-        for (const [name, rawUrl] of Object.entries(textures)) {
-            const resolved = rawUrl ? this.resolveTextureUrl(rawUrl) : '';
-            const prevUrl = this.textureUrls.get(name) ?? '';
+        for (const [name, rawSource] of Object.entries(textures)) {
+            const sourceKey = this.resolveSourceKey(rawSource);
+            const prevKey = this.textureUrls.get(name) ?? '';
 
-            if (!resolved) {
-                if (prevUrl) {
+            if (!sourceKey) {
+                if (prevKey) {
                     this.clearTextureSlot(name);
                 } else {
                     this.customUniforms.set(`${name}Ready`, 0.0);
@@ -3110,17 +3810,33 @@ export class WebGLQuad {
                 continue;
             }
 
-            if (resolved === prevUrl) {
+            if (sourceKey === prevKey) {
                 continue;
             }
 
-            this.textureUrls.set(name, resolved);
+            // Dispose previous video/image slot cleanly before replacing
+            if (this.videoSlots.has(name)) {
+                this.disposeVideoSlot(name);
+            }
+            this.loadedImages.delete(name);
+
+            this.textureUrls.set(name, sourceKey);
             if (!this.customUniforms.has(`${name}Ready`)) {
                 this.customUniforms.set(`${name}Ready`, 0.0);
             }
 
             const token = (this.textureLoadTokens.get(name) ?? 0) + 1;
             this.textureLoadTokens.set(name, token);
+
+            // Auto-detect video source (.mp4, .webm, .mov, HTMLVideoElement, or { type: 'video', src, poster })
+            if (this.isVideoTextureSource(rawSource)) {
+                this.mountVideoTextureSlot(name, rawSource, token);
+                continue;
+            }
+
+            const rawImgUrl = typeof rawSource === 'string' ? rawSource : (rawSource as { src: string }).src;
+            const resolved = this.resolveTextureUrl(rawImgUrl);
+            this.customUniforms.set(`${name}IsVideo`, 0.0);
 
             // Zero-duplicate-fetch: adopt an already-preloaded/SSR native <img> inside the container
             const existingImg = this.findReusableDomImage(resolved);

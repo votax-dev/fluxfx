@@ -8,6 +8,7 @@ import {
     type FXOptions,
     type FluxPreloadAsset,
 } from '../index';
+import { isVideoUrl } from '../core/lcp';
 import type {
     DevicePreset,
     DeviceTarget,
@@ -24,6 +25,7 @@ import type {
     ImageFitMode,
     ImagePosition,
     LayerMode,
+    MediaTextureSource,
     MotionScrubAxis,
     MotionScrubMode,
     MotionScrubPreset,
@@ -37,6 +39,7 @@ import type {
     PrismShape,
     QualityLevel,
     ThemeMode,
+    VideoLayoutMode,
 } from '../core/types';
 
 function shallowValuesEqual(a: unknown, b: unknown): boolean {
@@ -121,6 +124,29 @@ function resolveObjectPosition(pos?: ImagePosition): string {
     if (pos === 'top') return 'center top';
     if (pos === 'bottom') return 'center bottom';
     return 'center center';
+}
+
+function resolveSsrFallbackImageSrc(
+    source: MediaTextureSource | undefined,
+    videoPoster?: string
+): string | undefined {
+    const cleanPoster = typeof videoPoster === 'string' && videoPoster.trim() ? videoPoster.trim() : undefined;
+    if (!source) return cleanPoster;
+    if (typeof source === 'string') {
+        const trimmed = source.trim();
+        if (!trimmed) return cleanPoster;
+        return isVideoUrl(trimmed) ? cleanPoster : trimmed;
+    }
+    if (typeof HTMLVideoElement !== 'undefined' && source instanceof HTMLVideoElement) {
+        return source.poster || cleanPoster;
+    }
+    if (typeof source === 'object' && 'type' in source) {
+        if (source.type === 'video') {
+            return source.poster || cleanPoster;
+        }
+        return source.src;
+    }
+    return cleanPoster;
 }
 
 function renderSsrFallbackImg(
@@ -818,18 +844,26 @@ export function Prism3D({
 export interface BrushRevealProps extends WebGLCommonProps {
     /** Reveal interaction mode: 'dissolve' | 'blob' | 'split' (multi-mode) */
     mode?: 'dissolve' | 'blob' | 'split';
-    /** Default / front image URL (e.g. human portrait) */
-    baseImage?: string;
-    /** Hidden / revealed image URL underneath (e.g. aligned robot portrait) */
-    revealImage?: string;
+    /** Default / front image or video source (URL, HTMLVideoElement, or { type: 'video', src, poster }) */
+    baseImage?: MediaTextureSource;
+    /** Hidden / revealed image or video source underneath */
+    revealImage?: MediaTextureSource;
     /** Alias for baseImage */
-    baseSrc?: string;
+    baseSrc?: MediaTextureSource;
     /** Alias for revealImage */
-    revealSrc?: string;
+    revealSrc?: MediaTextureSource;
     /** Alias for baseImage in multi-mode */
-    topSrc?: string;
+    topSrc?: MediaTextureSource;
     /** Alias for revealImage in multi-mode */
-    bottomSrc?: string;
+    bottomSrc?: MediaTextureSource;
+    /** Packed single-video split-atlas layout ('separate' | 'side-by-side' | 'top-bottom') for 0ms dual-video sync */
+    videoLayout?: VideoLayoutMode;
+    /** Render Layer A as Rec.709 monochrome from a single color image/video and reveal full color underneath */
+    lumaReveal?: boolean;
+    /** Subtle branchless Snell optical warp along reveal edge gradient (default: 0.012 on video, 0 on static photos) */
+    edgeRefraction?: number;
+    /** Optional poster image URL shown immediately while a video base layer loads */
+    videoPoster?: string;
     /** Keep painted strokes permanently until reset (scratch-card mode) */
     persistent?: boolean;
     /** Interaction trigger: 'hover' (instant) or 'drag' (click/press & drag) */
@@ -883,6 +917,10 @@ export function BrushReveal({
     revealSrc,
     topSrc,
     bottomSrc,
+    videoLayout,
+    lumaReveal,
+    edgeRefraction,
+    videoPoster,
     persistent,
     trigger,
     resetOnDoubleClick,
@@ -934,6 +972,10 @@ export function BrushReveal({
             revealSrc,
             topSrc,
             bottomSrc,
+            videoLayout,
+            lumaReveal,
+            edgeRefraction,
+            videoPoster,
             persistent,
             trigger,
             resetOnDoubleClick,
@@ -976,9 +1018,10 @@ export function BrushReveal({
     );
 
     const primarySrc = topSrc ?? baseSrc ?? baseImage;
+    const fallbackImgSrc = resolveSsrFallbackImageSrc(primarySrc, videoPoster);
     const fallbackEl =
         deviceOpts.nativeFallback !== false
-            ? renderSsrFallbackImg(primarySrc, fit, position, deviceOpts.priority)
+            ? renderSsrFallbackImg(fallbackImgSrc, fit, position, deviceOpts.priority)
             : null;
     const containerStyle = fallbackEl ? withRelativePosition(domRest.style) : domRest.style;
 
@@ -991,20 +1034,28 @@ export function BrushReveal({
 }
 
 export interface FractureSurfaceRevealProps extends WebGLCommonProps {
-    /** Base / intact top-coat image URL */
-    baseSrc?: string;
-    /** Hidden substrate image revealed under the tear */
-    revealSrc?: string;
+    /** Base / intact top-coat image or video source */
+    baseSrc?: MediaTextureSource;
+    /** Hidden substrate image or video revealed under the tear */
+    revealSrc?: MediaTextureSource;
     /** Optional grayscale depth map for 2.5D parallax and rim lighting */
     depthMap?: string;
     /** Aliases for baseSrc */
-    baseImage?: string;
+    baseImage?: MediaTextureSource;
     /** Alias for revealSrc */
-    revealImage?: string;
+    revealImage?: MediaTextureSource;
     /** Aliases for baseSrc/revealSrc/depthMap */
-    topSrc?: string;
-    bottomSrc?: string;
+    topSrc?: MediaTextureSource;
+    bottomSrc?: MediaTextureSource;
     depthSrc?: string;
+    /** Packed single-video split-atlas layout ('separate' | 'side-by-side' | 'top-bottom') for 0ms dual-video sync */
+    videoLayout?: VideoLayoutMode;
+    /** Render Layer A as Rec.709 monochrome from a single color image/video and reveal full color underneath */
+    lumaReveal?: boolean;
+    /** Subtle branchless Snell optical warp along tear edge gradient (default: 0.012 on video, 0 on static photos) */
+    edgeRefraction?: number;
+    /** Optional poster image URL shown immediately while a video base layer loads */
+    videoPoster?: string;
     /** Optional permanent paper tint (defaults to the base-coat color) */
     paperColor?: string;
     /** Optional permanent shadow tint (defaults to a darkened reveal color) */
@@ -1047,6 +1098,10 @@ export function FractureSurfaceReveal({
     topSrc,
     bottomSrc,
     depthSrc,
+    videoLayout,
+    lumaReveal,
+    edgeRefraction,
+    videoPoster,
     paperColor,
     shadowColor,
     fiberWidth = 0.72,
@@ -1088,6 +1143,10 @@ export function FractureSurfaceReveal({
             baseSrc: baseSrc ?? baseImage ?? topSrc,
             revealSrc: revealSrc ?? revealImage ?? bottomSrc,
             depthMap: depthMap ?? depthSrc,
+            videoLayout,
+            lumaReveal,
+            edgeRefraction,
+            videoPoster,
             paperColor,
             shadowColor,
             fiberWidth,
@@ -1123,9 +1182,10 @@ export function FractureSurfaceReveal({
     );
 
     const primarySrc = baseSrc ?? baseImage ?? topSrc;
+    const fallbackImgSrc = resolveSsrFallbackImageSrc(primarySrc, videoPoster);
     const fallbackEl =
         deviceOpts.nativeFallback !== false
-            ? renderSsrFallbackImg(primarySrc, fit, position, deviceOpts.priority)
+            ? renderSsrFallbackImg(fallbackImgSrc, fit, position, deviceOpts.priority)
             : null;
     const containerStyle = fallbackEl ? withRelativePosition(domRest.style) : domRest.style;
 

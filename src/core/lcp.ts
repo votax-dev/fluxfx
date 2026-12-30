@@ -14,6 +14,17 @@ export interface DiscoveredTextureHints {
     revealSrc: string;
     fallbackImgs: HTMLImageElement[];
     revealImgs: HTMLImageElement[];
+    primaryVideo: HTMLVideoElement | null;
+    revealVideo: HTMLVideoElement | null;
+}
+
+const VIDEO_EXT_RE = /\.(?:mp4|webm|mov|m4v|ogv)(?:$|[?#])/i;
+
+export function isVideoUrl(raw: unknown): boolean {
+    if (typeof raw !== 'string') return false;
+    const s = raw.trim();
+    if (!s) return false;
+    return /^data:video\//i.test(s) || VIDEO_EXT_RE.test(s);
 }
 
 const PRIMARY_TEXTURE_KEYS = [
@@ -23,6 +34,7 @@ const PRIMARY_TEXTURE_KEYS = [
     'src',
     'image',
     'poster',
+    'videoPoster',
 ] as const;
 
 const SECONDARY_TEXTURE_KEYS = [
@@ -56,8 +68,9 @@ function isValidPreloadUrl(raw: unknown): raw is string {
     if (typeof raw !== 'string') return false;
     const s = raw.trim();
     if (!s || s.length < 2) return false;
-    // Skip inline data/blob URLs (already in memory) and obvious non-image placeholders
+    // Skip inline data/blob URLs (already in memory) and video URLs (never preload .mp4/.webm as="image")
     if (/^(data:|blob:|javascript:)/i.test(s)) return false;
+    if (isVideoUrl(s)) return false;
     return true;
 }
 
@@ -224,8 +237,32 @@ export function discoverElementTextureHints(el: HTMLElement): DiscoveredTextureH
     if (primaryImg) fallbackImgs.push(primaryImg);
     if (revealImg) revealImgs.push(revealImg);
 
-    let primarySrc = primaryImg?.getAttribute('src')?.trim() || primaryImg?.currentSrc || '';
-    let revealSrc = revealImg?.getAttribute('src')?.trim() || revealImg?.currentSrc || '';
+    const explicitPrimaryVideo = el.querySelector<HTMLVideoElement>(
+        ':scope > video[data-fx-base], :scope > video[data-fx-top]'
+    );
+    const explicitRevealVideo = el.querySelector<HTMLVideoElement>(
+        ':scope > video[data-fx-reveal], :scope > video[data-fx-bottom]'
+    );
+    const directVideos = Array.from(el.querySelectorAll<HTMLVideoElement>(':scope > video'));
+    const primaryVideo = explicitPrimaryVideo || directVideos[0] || null;
+    const revealVideo =
+        explicitRevealVideo ||
+        (directVideos.length > 1 && directVideos[1] !== primaryVideo ? directVideos[1] : null);
+
+    let primarySrc =
+        primaryImg?.getAttribute('src')?.trim() ||
+        primaryImg?.currentSrc ||
+        primaryVideo?.currentSrc ||
+        primaryVideo?.getAttribute('src')?.trim() ||
+        primaryVideo?.querySelector('source')?.getAttribute('src')?.trim() ||
+        '';
+    let revealSrc =
+        revealImg?.getAttribute('src')?.trim() ||
+        revealImg?.currentSrc ||
+        revealVideo?.currentSrc ||
+        revealVideo?.getAttribute('src')?.trim() ||
+        revealVideo?.querySelector('source')?.getAttribute('src')?.trim() ||
+        '';
 
     // Also inspect CSS background-image / custom property hints (--fx-base-src, --fx-reveal-src)
     if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
@@ -240,7 +277,7 @@ export function discoverElementTextureHints(el: HTMLElement): DiscoveredTextureH
         }
     }
 
-    return { primarySrc, revealSrc, fallbackImgs, revealImgs };
+    return { primarySrc, revealSrc, fallbackImgs, revealImgs, primaryVideo, revealVideo };
 }
 
 /**
