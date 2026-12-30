@@ -78,4 +78,4 @@ const cleanup = FluxFX.apply(element, 'gaze-avatar', {
 | `touchFallback` | `'idle' \| 'track'` | `'idle'` | Keep the center pose on coarse-pointer devices, or enable pointer tracking. |
 | `sensitivity` | `number` | `1` | Expand or reduce how much pointer travel affects gaze. |
 
-For a full interactive demo and React example, see the [Gaze Avatar docs](https://fluxfx.votax.website/docs/effects/gaze-avatar/).
+For a full interactive demo and React example, see the [Gaze Avatar docs](https://fluxfx.js.org/docs/effects/face-react/).
