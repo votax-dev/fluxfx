@@ -111,16 +111,16 @@ Use this skill when implementing, recommending, or reviewing FluxFX in a web pro
 
 ## Route by task
 
-- Effect details/options: https://fluxfx.votax.website/docs/effects/
-- Getting started: https://fluxfx.votax.website/docs/getting-started/
-- HTML/CDN: https://fluxfx.votax.website/docs/guides/html/
-- React/Next.js: https://fluxfx.votax.website/docs/guides/react-nextjs/
-- Astro: https://fluxfx.votax.website/docs/guides/astro/
-- API: https://fluxfx.votax.website/docs/api/
-- Architecture/performance: https://fluxfx.votax.website/docs/architecture/
-- Custom plugins: https://fluxfx.votax.website/docs/guides/custom-effects/
-- Color blending: https://fluxfx.votax.website/docs/guides/color-blending/
-- AI media prompts: https://fluxfx.votax.website/docs/effects/motion-scrub/#ai-prompts
+- Effect details/options: https://fluxfx.js.org/docs/effects/
+- Getting started: https://fluxfx.js.org/docs/getting-started/
+- HTML/CDN: https://fluxfx.js.org/docs/guides/html/
+- React/Next.js: https://fluxfx.js.org/docs/guides/react-nextjs/
+- Astro: https://fluxfx.js.org/docs/guides/astro/
+- API: https://fluxfx.js.org/docs/api/
+- Architecture/performance: https://fluxfx.js.org/docs/architecture/
+- Custom plugins: https://fluxfx.js.org/docs/guides/custom-effects/
+- Color blending: https://fluxfx.js.org/docs/guides/color-blending/
+- AI media prompts: https://fluxfx.js.org/docs/effects/motion-scrub/#ai-prompts
 - Focused skill suite in the library repo: https://github.com/votax-dev/fluxfx/tree/main/docs/skills/fluxfx
 
 ## Focused skills

@@ -2,7 +2,7 @@
 
 <p align="left">
   <a href="https://www.npmjs.com/package/@votax572002/fluxfx"><img src="https://img.shields.io/npm/v/@votax572002/fluxfx?color=10b981&label=npm&style=flat-square" alt="npm version" /></a>
-  <a href="https://fluxfx.votax.website/docs/guides/htmx-alpine/"><img src="https://img.shields.io/badge/auto--lazy%20loader-2.38%20KB%20gzip-10b981?style=flat-square" alt="Smart Auto-Lazy Loader 2.38 KB gzipped" /></a>
+  <a href="https://fluxfx.js.org/docs/guides/htmx-alpine/"><img src="https://img.shields.io/badge/auto--lazy%20loader-2.38%20KB%20gzip-10b981?style=flat-square" alt="Smart Auto-Lazy Loader 2.38 KB gzipped" /></a>
   <img src="https://img.shields.io/badge/dependencies-0-0ea5e9?style=flat-square" alt="Zero external dependencies" />
   <img src="https://img.shields.io/badge/idle%20CPU-0%25%20when%20settled-10b981?style=flat-square" alt="0% idle CPU when settled" />
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="MIT License" /></a>
@@ -13,16 +13,16 @@
 > **100% MIT Licensed** — Safe to embed in SaaS, Visual Builders & Commercial Themes. Zero external dependencies. 0% idle CPU when settled or off-viewport.
 
 <p align="center">
-  <a href="https://fluxfx.votax.website/docs/blocks/">
+  <a href="https://fluxfx.js.org/docs/blocks/">
     <img src="docs/assets/fluxfx-preview.gif" alt="FluxFX live motion preview: WebGL2 Brush Reveal, Ripped-Paper Fracture Reveal, and 3D Frosted Hand" width="760" />
   </a>
 </p>
 
 <p align="center">
-  <a href="https://fluxfx.votax.website/docs/blocks/"><strong>Copy-Paste UI Blocks (5 Free)</strong></a> ·
-  <a href="https://fluxfx.votax.website/docs/effects/"><strong>All 21 Effects</strong></a> ·
-  <a href="https://fluxfx.votax.website/docs/guides/htmx-alpine/"><strong>HTMX &amp; 2.38 KB Loader</strong></a> ·
-  <a href="https://fluxfx.votax.website/docs/wordpress/"><strong>WordPress Plugin</strong></a> ·
+  <a href="https://fluxfx.js.org/docs/blocks/"><strong>Copy-Paste UI Blocks (5 Free)</strong></a> ·
+  <a href="https://fluxfx.js.org/docs/effects/"><strong>All 21 Effects</strong></a> ·
+  <a href="https://fluxfx.js.org/docs/guides/htmx-alpine/"><strong>HTMX &amp; 2.38 KB Loader</strong></a> ·
+  <a href="https://fluxfx.js.org/docs/wordpress/"><strong>WordPress Plugin</strong></a> ·
   <a href="https://codepen.io/collection/xejNko"><strong>Live CodePen Collection</strong></a>
 </p>
 
@@ -37,7 +37,7 @@
 
 ## Copy-Paste UI Blocks (Ready-Made Sections)
 
-Need everyday production sections without writing custom animation boilerplate? Grab **5 ready-made HTML, HTMX, and React blocks** at **[fluxfx.votax.website/docs/blocks/](https://fluxfx.votax.website/docs/blocks/)**:
+Need everyday production sections without writing custom animation boilerplate? Grab **5 ready-made HTML, HTMX, and React blocks** at **[fluxfx.js.org/docs/blocks/](https://fluxfx.js.org/docs/blocks/)**:
 
 1. **SaaS Hero + Live Count-Up KPI Strip** (`typewriter` + `magnetic` + `count-up` · `0 KB` WebGL2)
 2. **Interactive Pricing Cards + Billing Toggle** (`tilt-3d` glare + `magnetic` CTAs · `~9.65 KB` tree-shaken)
@@ -130,7 +130,7 @@ Drop `fluxfx-loader.min.js` once and mark elements with `data-fx`. DOM-only page
 <script defer src="https://cdn.jsdelivr.net/npm/@votax572002/fluxfx@0.5.0/dist/fluxfx-loader.min.js"></script>
 ```
 
-Prefer a single file with all 21 effects pre-bundled? Load `dist/fluxfx.min.js` instead. See the [HTMX, Alpine.js & Smart Loader guide](https://fluxfx.votax.website/docs/guides/htmx-alpine/).
+Prefer a single file with all 21 effects pre-bundled? Load `dist/fluxfx.min.js` instead. See the [HTMX, Alpine.js & Smart Loader guide](https://fluxfx.js.org/docs/guides/htmx-alpine/).
 
 ## Quick start: React & Next.js
 
@@ -151,7 +151,7 @@ export function Hero() {
 }
 ```
 
-In Next.js App Router, mount FluxFX inside a Client Component (`'use client'`). See the [React and Next.js guide](https://fluxfx.votax.website/docs/guides/react-nextjs/).
+In Next.js App Router, mount FluxFX inside a Client Component (`'use client'`). See the [React and Next.js guide](https://fluxfx.js.org/docs/guides/react-nextjs/).
 
 ## Quick start: JavaScript API
 
@@ -177,17 +177,17 @@ For a small declarative scene schema covering selected effects, see [Declarative
 
 ## Documentation
 
-- [Copy-Paste UI Blocks (5 Free Sections)](https://fluxfx.votax.website/docs/blocks/)
-- [Getting started](https://fluxfx.votax.website/docs/getting-started/)
-- [All 21 effects gallery](https://fluxfx.votax.website/docs/effects/)
-- [HTMX, Alpine.js & Smart Loader guide](https://fluxfx.votax.website/docs/guides/htmx-alpine/)
-- [HTML and CDN guide](https://fluxfx.votax.website/docs/guides/html/)
-- [React and Next.js guide](https://fluxfx.votax.website/docs/guides/react-nextjs/)
-- [Astro guide](https://fluxfx.votax.website/docs/guides/astro/)
-- [WordPress Plugin (Gutenberg, Elementor, Bricks)](https://fluxfx.votax.website/docs/wordpress/)
-- [Engine API](https://fluxfx.votax.website/docs/api/)
-- [Architecture](https://fluxfx.votax.website/docs/architecture/)
-- [Examples](https://fluxfx.votax.website/docs/examples/)
+- [Copy-Paste UI Blocks (5 Free Sections)](https://fluxfx.js.org/docs/blocks/)
+- [Getting started](https://fluxfx.js.org/docs/getting-started/)
+- [All 21 effects gallery](https://fluxfx.js.org/docs/effects/)
+- [HTMX, Alpine.js & Smart Loader guide](https://fluxfx.js.org/docs/guides/htmx-alpine/)
+- [HTML and CDN guide](https://fluxfx.js.org/docs/guides/html/)
+- [React and Next.js guide](https://fluxfx.js.org/docs/guides/react-nextjs/)
+- [Astro guide](https://fluxfx.js.org/docs/guides/astro/)
+- [WordPress Plugin (Gutenberg, Elementor, Bricks)](https://fluxfx.js.org/docs/wordpress/)
+- [Engine API](https://fluxfx.js.org/docs/api/)
+- [Architecture](https://fluxfx.js.org/docs/architecture/)
+- [Examples](https://fluxfx.js.org/docs/examples/)
 
 Machine-readable documentation and the coding-agent skill are in [`docs/`](https://github.com/votax-dev/fluxfx/tree/main/docs), including [`llms.txt`](https://github.com/votax-dev/fluxfx/blob/main/docs/llms.txt) and the [FluxFX skill](https://github.com/votax-dev/fluxfx/blob/main/docs/skills/fluxfx/SKILL.md).
 
@@ -203,8 +203,8 @@ Machine-readable documentation and the coding-agent skill are in [`docs/`](https
 
 **MIT License** — free and safe to embed in commercial websites, SaaS products, visual builders, and client themes.
 
-- [Documentation](https://fluxfx.votax.website/)
-- [Copy-Paste UI Blocks](https://fluxfx.votax.website/docs/blocks/)
+- [Documentation](https://fluxfx.js.org/)
+- [Copy-Paste UI Blocks](https://fluxfx.js.org/docs/blocks/)
 - [GitHub repository](https://github.com/votax-dev/fluxfx)
 - [npm package](https://www.npmjs.com/package/@votax572002/fluxfx)
 - [CodePen collection](https://codepen.io/collection/xejNko)
