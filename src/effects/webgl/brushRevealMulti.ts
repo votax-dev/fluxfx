@@ -1,4 +1,5 @@
-import { discoverElementTextureHints, isVideoUrl } from '../../core/lcp';
+import { isVideoUrl } from '../../core/lcp';
+import { discoverElementTextureHints } from '../../core/textureHints';
 import { WebGLQuad, type WebGLQuadOptions } from '../../core/webGLQuad';
 import { resolveBgUniforms, resolveEffectColors } from './factory';
 import type { FXInstance, FXOptions, FXPlugin, MediaTextureSource, UniformValue } from '../../core/types';

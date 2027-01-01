@@ -2925,8 +2925,9 @@ export class WebGLQuad {
                 name,
                 value: typeof value === 'number' ? value : Array.from(value),
             });
-        } else if (this.isReducedMotion) {
-            this.drawMainThreadFrame();
+        } else {
+            if (this.isReducedMotion) this.drawMainThreadFrame();
+            this.wakeCallback?.();
         }
     }
 
@@ -3947,6 +3948,17 @@ export class WebGLQuad {
             img.src = resolved;
         }
     }
+
+    public static setUniformForElement(el: HTMLElement, name: string, value: UniformValue): boolean {
+        let matched = false;
+        WebGLQuad.instances.forEach((quad) => {
+            if (!quad.isDestroyed && quad.container === el) {
+                quad.setUniform(name, value);
+                matched = true;
+            }
+        });
+        return matched;
+    }
 }
 
 registerWebGLBridge({
@@ -3956,4 +3968,5 @@ registerWebGLBridge({
     setMaxActiveContexts: (limit: number) => WebGLQuad.setMaxActiveContexts(limit),
     getRenderStats: () => WebGLQuad.getRenderStats(),
     purgeRecycledContexts: () => WebGLQuad.purgeRecycledContexts(),
+    setUniformForElement: (el, name, value) => WebGLQuad.setUniformForElement(el, name, value),
 });

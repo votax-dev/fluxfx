@@ -1,4 +1,4 @@
-import { discoverElementTextureHints } from '../../core/lcp';
+import { discoverElementTextureHints } from '../../core/textureHints';
 import { WebGLQuad, type WebGLQuadOptions } from '../../core/webGLQuad';
 import { resolveBgUniforms } from './factory';
 import type {

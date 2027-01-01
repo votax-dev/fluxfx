@@ -1,5 +1,6 @@
 import { DEFAULT_VERTEX_SHADER } from '../../core/ShaderCache';
-import { discoverElementTextureHints, isVideoUrl } from '../../core/lcp';
+import { isVideoUrl } from '../../core/lcp';
+import { discoverElementTextureHints } from '../../core/textureHints';
 import { WebGLQuad, type WebGLQuadOptions } from '../../core/webGLQuad';
 import { resolveEffectColors, resolveBgUniforms } from './factory';
 import { GLSL_NOISE, optBool, optNum, optStr } from './helpers';

@@ -1,5 +1,6 @@
 import { performanceGuard, type ProtectionLabel, type ProtectionTier } from './PerformanceGuard';
 import { Ticker } from './Ticker';
+import { isReducedMotionPreferred, isWin, toggleEvents } from './signals/Signal';
 import {
     extractTexturePreloads,
     injectPreloadLinks,
@@ -14,41 +15,36 @@ import {
 } from './webglRegistry';
 import type { DeferMode, DevicePreset, FXInstance, FXOptions, FXPlugin, FXVideoStats } from './types';
 
+const NON_BOOL_STR_RE =
+    /^(?:text|prefix|suffix|scrambleChars|cursorChar|badge|badgeAlt|locale|separator|nav|media|src|defer|tone|blendMode|deformMode|expressionMask|videoLayout)$|(?:Src|Color|Selector|Image|Map|Tint|Poster)$/;
+const DATASET_LIST_PROPS = new Set('colors,lightColors,darkColors,scrollColors,frames,sources,devices'.split(','));
+
 const DEVICE_QUERIES: Record<Exclude<DevicePreset, 'all'>, string> = {
-    mobile: '(max-width: 767px)',
-    tablet: '(min-width: 768px) and (max-width: 1023px)',
-    desktop: '(min-width: 1024px)',
+    mobile: '(max-width:767px)',
+    tablet: '(min-width:768px) and (max-width:1023px)',
+    desktop: '(min-width:1024px)',
 };
 
 function parseDevicesList(raw: unknown): Set<Exclude<DevicePreset, 'all'>> | 'all' {
     if (!raw || raw === 'all') return 'all';
-    const parts = Array.isArray(raw)
-        ? raw.map((v) => String(v).trim().toLowerCase())
-        : String(raw)
-              .split(',')
-              .map((s) => s.trim().toLowerCase());
+    const parts = (Array.isArray(raw) ? raw.map(String) : String(raw).split(',')).map((s) => s.trim().toLowerCase());
     if (parts.includes('all')) return 'all';
-    const set = new Set<Exclude<DevicePreset, 'all'>>();
-    for (const p of parts) {
-        if (p === 'mobile' || p === 'tablet' || p === 'desktop') {
-            set.add(p);
-        }
-    }
-    return set.size > 0 ? set : 'all';
+    const set = new Set(parts.filter((p): p is Exclude<DevicePreset, 'all'> => p in DEVICE_QUERIES));
+    return set.size ? set : 'all';
 }
 
 interface ActiveEntry {
-    el: HTMLElement;
-    name: string;
-    plugin: FXPlugin;
-    instance: FXInstance | null;
-    options: FXOptions;
-    visible: boolean;
-    faulted: boolean;
-    pendingMount: boolean;
-    cancelDeferred: (() => void) | null;
-    unobserve: (() => void) | null;
-    destroy: () => void;
+    e: HTMLElement;
+    n: string;
+    p: FXPlugin;
+    i: FXInstance | null;
+    o: FXOptions;
+    v: boolean;
+    f: boolean;
+    pm: boolean;
+    cd: (() => void) | null;
+    uo: (() => void) | null;
+    d: () => void;
 }
 
 export interface AutoObserveOptions {
@@ -79,1095 +75,520 @@ export interface FluxStats {
     protectionLabel: ProtectionLabel;
 }
 
+function isDeviceAllowed(options: FXOptions): boolean {
+    if (!isWin()) return true;
+    const w = window.innerWidth || document.documentElement?.clientWidth || 1024;
+    const bp = +(options.mobileBreakpoint || 0) > 0 ? +options.mobileBreakpoint! : 768;
+    if ((options.disableOnMobile && w < bp) || (options.disableOnDesktop && w >= bp)) return false;
+    const dev = String(options.device || 'all').trim().toLowerCase();
+    if ((dev === 'desktop' && w < bp) || (dev === 'mobile' && w >= bp) || (dev === 'tablet' && (w < bp || w >= 1024))) return false;
+    if ((typeof options.minWidth === 'number' && w < options.minWidth) || (typeof options.maxWidth === 'number' && w > options.maxWidth)) return false;
+    if (window.matchMedia) {
+        const cm = String(options.media || '').trim();
+        if (cm) {
+            try { if (!window.matchMedia(cm).matches) return false; }
+            catch { console.warn(`[FluxFX] Invalid media query "${cm}"`); }
+        }
+        const ps = parseDevicesList(options.devices);
+        if (ps !== 'all' && ![...ps].some((p) => window.matchMedia(DEVICE_QUERIES[p]).matches)) return false;
+    }
+    return true;
+}
+
+const hasDeviceConstraints = (o: FXOptions): boolean =>
+    Boolean((o.device && o.device !== 'all') || (o.devices && o.devices !== 'all') || (typeof o.media === 'string' && o.media.trim()) || o.disableOnMobile || o.disableOnDesktop || typeof o.minWidth === 'number' || typeof o.maxWidth === 'number');
+
+const resolveDeferMode = (o: FXOptions): DeferMode =>
+    o.eager === true || o.defer === false
+        ? false
+        : o.defer === 'idle' || o.defer === 'visible' || o.defer === 'hydration' || o.defer === 'auto'
+          ? o.defer
+          : 'auto';
+
+function cancelDeferred(en: ActiveEntry): void {
+    en.cd?.();
+    en.cd = null;
+    en.pm = false;
+}
+
+function splitSafeList(raw: string): string[] {
+    const out: string[] = [];
+    let cur = '', depth = 0;
+    for (const ch of raw) {
+        if (ch === '(') depth++;
+        else if (ch === ')' && depth) depth--;
+        if (ch === ',' && !depth && !/^data:[^,]*$/i.test(cur.trim())) {
+            if (cur.trim()) out.push(cur.trim());
+            cur = '';
+        } else cur += ch;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+}
+
+function parseDatasetOptions(el: HTMLElement): FXOptions {
+    const opts: FXOptions = {};
+    for (const [key, rawVal] of Object.entries(el.dataset)) {
+        if (!key.startsWith('fx') || key === 'fx' || rawVal === undefined) continue;
+        const prop = key[2].toLowerCase() + key.slice(3), tr = rawVal.trim(), lo = tr.toLowerCase(), isStr = NON_BOOL_STR_RE.test(prop);
+        if (!tr && !isStr) opts[prop] = true;
+        else if (lo === 'true' || lo === 'false') opts[prop] = lo === 'true';
+        else if ((/^(?:slides|customZones)$/.test(prop) && tr[0] === '[') || (/^(?:states|watchFocus|watchHover)$/.test(prop) && tr[0] === '{')) {
+            try { const p = JSON.parse(tr); if (typeof p === 'object' && p) opts[prop] = p; } catch {}
+        } else if (DATASET_LIST_PROPS.has(prop)) opts[prop] = splitSafeList(tr);
+        else if (prop === 'zones') opts.zones = tr.split(',').map(Number).filter(Number.isFinite);
+        else if (!isStr && tr && Number.isFinite(+tr) && !/^0x/i.test(tr)) opts[prop] = +tr;
+        else opts[prop] = tr;
+    }
+    return opts;
+}
+
+const logErr = (m: string, e: unknown) => console.error(`[FluxFX] ${m}`, e);
+
 export class FluxEngine {
-    private plugins = new Map<string, FXPlugin>();
-    private activeByElement = new WeakMap<HTMLElement, Map<string, ActiveEntry>>();
-    private activeSet = new Set<ActiveEntry>();
-    private visibilityObserver: IntersectionObserver | null = null;
-    private visibilityCallbacks = new WeakMap<Element, Set<(visible: boolean) => void>>();
-    private removeTicker: (() => void) | null = null;
-    private removeVisibilitySub: (() => void) | null = null;
-    private hasResizeListener = false;
-    private resizeRaf = 0;
-    private autoObserveStop: (() => void) | null = null;
+    public register!: (plugin: FXPlugin) => this;
+    public has!: (name: string) => boolean;
+    public setMaxWebGLContexts!: (limit: number) => void;
+    public getVideoStats!: (el: HTMLElement, name?: string) => FXVideoStats | null;
+    public getStats!: () => FluxStats;
+    public apply!: (el: HTMLElement, name: string, options?: FXOptions) => () => void;
+    public update!: (el: HTMLElement, name: string, options?: FXOptions) => boolean;
+    public scan!: (root?: ParentNode) => void;
+    public init!: (root?: ParentNode, options?: InitOptions) => void;
+    public destroyElement!: (root: HTMLElement) => number;
+    public pruneDisconnected!: () => number;
+    public startAutoObserve!: (options?: AutoObserveOptions) => () => void;
+    public stopAutoObserve!: () => void;
+    public refresh!: (el: HTMLElement) => void;
+    public destroyAll!: () => void;
+    public destroyTransient!: () => void;
 
-    private isDeviceAllowed(options: FXOptions): boolean {
-        if (typeof window === 'undefined') return true;
-        const width = window.innerWidth || document.documentElement?.clientWidth || 1024;
-        const bp =
-            typeof options.mobileBreakpoint === 'number' && options.mobileBreakpoint > 0
-                ? options.mobileBreakpoint
-                : 768;
+    constructor() {
+        const plugins = new Map<string, FXPlugin>();
+        const byEl = new WeakMap<HTMLElement, Map<string, ActiveEntry>>();
+        const active = new Set<ActiveEntry>();
+        const visCbs = new WeakMap<Element, Set<(v: boolean) => void>>();
+        const initRoots = new Set<ParentNode>();
+        let visObs: IntersectionObserver | null = null;
+        let offTick: (() => void) | null = null;
+        let offVis: (() => void) | null = null;
+        let hasResize = false;
+        let resizeRaf = 0;
+        let autoStop: (() => void) | null = null;
+        let dclBound = false;
+        let pendObs: AutoObserveOptions | null = null;
 
-        if (options.disableOnMobile && width < bp) return false;
-        if (options.disableOnDesktop && width >= bp) return false;
-
-        const device = typeof options.device === 'string' ? options.device.trim().toLowerCase() : 'all';
-        if (device === 'desktop' && width < bp) return false;
-        if (device === 'mobile' && width >= bp) return false;
-        if (device === 'tablet' && (width < bp || width >= 1024)) return false;
-
-        if (typeof options.minWidth === 'number' && width < options.minWidth) return false;
-        if (typeof options.maxWidth === 'number' && width > options.maxWidth) return false;
-
-        if (typeof window.matchMedia === 'function') {
-            const customMedia = typeof options.media === 'string' ? options.media.trim() : '';
-            if (customMedia) {
-                try {
-                    if (!window.matchMedia(customMedia).matches) return false;
-                } catch {
-                    console.warn(`[FluxFX] Invalid media query "${customMedia}", ignoring.`);
-                }
+        const hasTickWork = () => {
+            for (const en of active) {
+                const inst = en.i;
+                if (en.v && !en.f && inst && (inst.read || inst.update || inst.write) && !inst.isIdle?.()) return true;
             }
+            return false;
+        };
 
-            const presetSet = parseDevicesList(options.devices);
-            if (presetSet !== 'all') {
-                let anyMatch = false;
-                presetSet.forEach((preset) => {
-                    if (window.matchMedia(DEVICE_QUERIES[preset]).matches) {
-                        anyMatch = true;
-                    }
+        const syncTicker = () => {
+            if (hasTickWork()) {
+                if (offTick) return;
+                const offR = Ticker.addRead((t, d) => {
+                    active.forEach((en) => {
+                        const inst = en.i;
+                        if (!en.v || en.f || !inst?.read || inst.isIdle?.()) return;
+                        try { inst.read(t, d); }
+                        catch (err) { en.f = true; logErr(en.n, err); }
+                    });
                 });
-                if (!anyMatch) return false;
-            }
-        }
-        return true;
-    }
-
-    private hasDeviceConstraints(options: FXOptions): boolean {
-        return Boolean(
-            (options.device && options.device !== 'all') ||
-                (options.devices && options.devices !== 'all') ||
-                (typeof options.media === 'string' && options.media.trim()) ||
-                options.disableOnMobile ||
-                options.disableOnDesktop ||
-                typeof options.minWidth === 'number' ||
-                typeof options.maxWidth === 'number'
-        );
-    }
-
-    private resolveDeferMode(options: FXOptions): DeferMode {
-        if (options.eager === true || options.defer === false) return false;
-        const raw = options.defer;
-        if (raw === 'idle' || raw === 'visible' || raw === 'hydration' || raw === 'auto') {
-            return raw;
-        }
-        return 'auto';
-    }
-
-    private cancelEntryDeferred(entry: ActiveEntry): void {
-        if (entry.cancelDeferred) {
-            entry.cancelDeferred();
-            entry.cancelDeferred = null;
-        }
-        entry.pendingMount = false;
-    }
-
-    private scheduleEntryMount(entry: ActiveEntry): void {
-        if (entry.instance || entry.pendingMount) return;
-        const mode = this.resolveDeferMode(entry.options);
-
-        // Expose above-the-fold / priority texture URLs immediately to <link rel="preload"> so browser
-        // fetches them in parallel with Critical CSS without wasting bandwidth on below-the-fold images.
-        if (entry.options.preload !== false && typeof document !== 'undefined') {
-            const near = isElementNearViewport(entry.el, 120);
-            if (near || entry.options.priority === true) {
-                const preloads = extractTexturePreloads(entry.options, true);
-                if (preloads.length > 0) {
-                    injectPreloadLinks(preloads);
-                }
-            }
-        }
-
-        if (mode === false || typeof window === 'undefined') {
-            this.mountEntryInstance(entry);
-            this.syncTickerState();
-            return;
-        }
-
-        entry.pendingMount = true;
-        const idleTimeout =
-            typeof entry.options.deferTimeout === 'number' && entry.options.deferTimeout > 0
-                ? entry.options.deferTimeout
-                : 180;
-
-        const commitMount = () => {
-            entry.cancelDeferred = null;
-            entry.pendingMount = false;
-            if (!this.activeSet.has(entry) || !entry.el.isConnected) return;
-            if (!this.isDeviceAllowed(entry.options)) return;
-            if (this.mountEntryInstance(entry)) {
-                this.syncTickerState();
+                const offW = Ticker.addWrite((t, d) => {
+                    let any = false;
+                    active.forEach((en) => {
+                        const inst = en.i;
+                        if (!en.v || en.f || !inst || (!inst.read && !inst.update && !inst.write) || inst.isIdle?.()) return;
+                        try { inst.update?.(t, d); inst.write?.(t, d); }
+                        catch (err) { en.f = true; logErr(en.n, err); return; }
+                        if (!inst.isIdle?.()) any = true;
+                    });
+                    if (!any) syncTicker();
+                });
+                offTick = () => { offR(); offW(); };
+            } else if (offTick) {
+                offTick();
+                offTick = null;
             }
         };
 
-        const pauseWhenHidden = entry.options.pauseWhenHidden ?? true;
-        const needsVisibleFirst =
-            mode === 'visible' || (mode === 'auto' && pauseWhenHidden && !isElementNearViewport(entry.el, 120));
-
-        if (needsVisibleFirst && typeof IntersectionObserver !== 'undefined') {
-            entry.visible = false;
-            let cancelIdle: (() => void) | null = null;
-            const io = new IntersectionObserver(
-                (records) => {
-                    const hit = records.some((r) => r.isIntersecting);
-                    if (!hit) return;
-                    io.disconnect();
-                    entry.visible = true;
-                    // Still yield to idle so scroll frames never hitch on shader compile
-                    cancelIdle = scheduleIdleTask(commitMount, idleTimeout);
-                },
-                { rootMargin: '120px 0px', threshold: 0.01 }
-            );
-            io.observe(entry.el);
-            entry.cancelDeferred = () => {
-                io.disconnect();
-                cancelIdle?.();
-                cancelIdle = null;
-            };
-            return;
-        }
-
-        if (mode === 'idle') {
-            entry.cancelDeferred = scheduleIdleTask(commitMount, idleTimeout);
-            return;
-        }
-
-        // 'auto' (above-the-fold) or 'hydration': wait for hydration + first paint settle, then idle
-        entry.cancelDeferred = scheduleAfterHydration(commitMount, { idleTimeout });
-    }
-
-    private mountEntryInstance(entry: ActiveEntry): boolean {
-        if (entry.instance) return true;
-        this.cancelEntryDeferred(entry);
-        try {
-            const instance = entry.plugin.mount(entry.el, entry.options);
-            entry.instance = instance;
-            entry.faulted = false;
-            this.bindWake(entry);
-            this.attachEntryObserver(entry);
-            if (!entry.visible || Ticker.isHidden) {
-                instance.pause?.();
-            }
-            return true;
-        } catch (err) {
-            entry.faulted = true;
-            console.error(`[FluxFX] Failed to mount "${entry.name}":`, err);
-            return false;
-        }
-    }
-
-    private unmountEntryInstance(entry: ActiveEntry): void {
-        this.cancelEntryDeferred(entry);
-        entry.unobserve?.();
-        entry.unobserve = null;
-        if (!entry.instance) return;
-        try {
-            entry.instance.destroy();
-        } catch (err) {
-            console.error(`[FluxFX] Device toggle cleanup error in "${entry.name}":`, err);
-        }
-        entry.instance = null;
-        entry.visible = true;
-    }
-
-    private attachEntryObserver(entry: ActiveEntry): void {
-        const pauseWhenHidden = entry.options.pauseWhenHidden ?? true;
-        if (!pauseWhenHidden || entry.unobserve) return;
-        const observer = this.ensureObserver();
-        if (!observer) return;
-
-        let cbs = this.visibilityCallbacks.get(entry.el);
-        if (!cbs) {
-            cbs = new Set();
-            this.visibilityCallbacks.set(entry.el, cbs);
-            observer.observe(entry.el);
-        }
-
-        const onVis = (visible: boolean) => {
-            entry.visible = visible;
-            if (!entry.instance) return;
-            if (visible && !Ticker.isHidden) {
-                entry.instance.resume?.();
-            } else {
-                entry.instance.pause?.();
-            }
-            this.syncTickerState();
-        };
-        cbs.add(onVis);
-
-        entry.unobserve = () => {
-            cbs?.delete(onVis);
-            if (cbs && cbs.size === 0) {
-                observer.unobserve(entry.el);
-                this.visibilityCallbacks.delete(entry.el);
-            }
-        };
-    }
-
-    private handleViewportResize = (): void => {
-        if (this.resizeRaf) return;
-        this.resizeRaf = requestAnimationFrame(() => {
-            this.resizeRaf = 0;
-            let changed = false;
-            this.activeSet.forEach((entry) => {
-                if (!this.hasDeviceConstraints(entry.options)) return;
-                const allowed = this.isDeviceAllowed(entry.options);
-                if (allowed && !entry.instance && !entry.pendingMount) {
-                    this.scheduleEntryMount(entry);
-                    changed = true;
-                } else if (!allowed && (entry.instance || entry.pendingMount)) {
-                    this.unmountEntryInstance(entry);
-                    changed = true;
-                }
-            });
-            if (changed) this.syncTickerState();
-        });
-    };
-
-    private syncResizeWatcher(): void {
-        if (typeof window === 'undefined') return;
-        let needed = false;
-        this.activeSet.forEach((entry) => {
-            if (!needed && this.hasDeviceConstraints(entry.options)) needed = true;
-        });
-
-        if (needed && !this.hasResizeListener) {
-            window.addEventListener('resize', this.handleViewportResize, { passive: true });
-            this.hasResizeListener = true;
-        } else if (!needed && this.hasResizeListener) {
-            window.removeEventListener('resize', this.handleViewportResize);
-            this.hasResizeListener = false;
-            if (this.resizeRaf) {
-                cancelAnimationFrame(this.resizeRaf);
-                this.resizeRaf = 0;
-            }
-        }
-    }
-
-    private ensureObserver(): IntersectionObserver | null {
-        if (typeof window === 'undefined' || typeof IntersectionObserver === 'undefined') {
-            return null;
-        }
-        if (!this.visibilityObserver) {
-            this.visibilityObserver = new IntersectionObserver(
-                (entries) => {
-                    for (let i = 0; i < entries.length; i++) {
-                        const entry = entries[i];
-                        const cbs = this.visibilityCallbacks.get(entry.target);
-                        if (!cbs) continue;
-                        cbs.forEach((cb) => cb(entry.isIntersecting));
-                    }
-                },
-                { rootMargin: '50px' }
-            );
-        }
-        return this.visibilityObserver;
-    }
-
-    private ensureVisibilitySub(): void {
-        if (this.removeVisibilitySub) return;
-        this.removeVisibilitySub = Ticker.onVisibilityChange((hidden) => {
-            this.activeSet.forEach((entry) => {
-                if (entry.faulted || !entry.instance) return;
-                if (hidden) {
-                    entry.instance.pause?.();
-                } else if (entry.visible) {
-                    entry.instance.resume?.();
-                }
-            });
-            this.syncTickerState();
-        });
-    }
-
-    private hasActiveTickWork(): boolean {
-        let needsTick = false;
-        this.activeSet.forEach((entry) => {
-            if (needsTick) return;
-            if (!entry.visible || entry.faulted || !entry.instance?.update) return;
-            if (entry.instance.isIdle?.()) return;
-            needsTick = true;
-        });
-        return needsTick;
-    }
-
-    private syncTickerState(): void {
-        if (this.hasActiveTickWork()) {
-            this.ensureTicker();
-        } else if (this.removeTicker) {
-            this.removeTicker();
-            this.removeTicker = null;
-        }
-    }
-
-    private ensureTicker(): void {
-        if (this.removeTicker) return;
-        this.removeTicker = Ticker.add((timeSec, deltaSec) => {
-            let anyStillActive = false;
-
-            this.activeSet.forEach((entry) => {
-                if (!entry.visible || entry.faulted || !entry.instance?.update) return;
-                if (entry.instance.isIdle?.()) return;
-                try {
-                    entry.instance.update(timeSec, deltaSec);
-                } catch (err) {
-                    // Isolate faulty effect so it never kills other effects on the page
-                    entry.faulted = true;
-                    console.error(`[FluxFX] Runtime error in "${entry.name}" (auto-paused):`, err);
-                    return;
-                }
-                if (!entry.instance.isIdle?.()) {
-                    anyStillActive = true;
-                }
-            });
-
-            if (!anyStillActive) {
-                this.syncTickerState();
-            }
-        });
-    }
-
-    private cleanupEmptyEngine(): void {
-        this.syncTickerState();
-        this.syncResizeWatcher();
-        if (this.activeSet.size === 0 && this.removeVisibilitySub) {
-            this.removeVisibilitySub();
-            this.removeVisibilitySub = null;
-        }
-    }
-
-    private bindWake(entry: ActiveEntry): void {
-        entry.instance?.onWake?.(() => {
-            if (this.activeSet.has(entry)) {
-                this.syncTickerState();
-            }
-        });
-    }
-
-    public register(plugin: FXPlugin): this {
-        this.plugins.set(plugin.name, plugin);
-        return this;
-    }
-
-    public has(name: string): boolean {
-        return this.plugins.has(name);
-    }
-
-
-
-
-    public setMaxWebGLContexts(limit: number): void {
-        setMaxWebGLContextsBridge(limit);
-    }
-
-    public getVideoStats(el: HTMLElement, name?: string): FXVideoStats | null {
-        const map = this.activeByElement.get(el);
-        if (!map) return null;
-        if (name) {
-            return map.get(name)?.instance?.getVideoStats?.() ?? null;
-        }
-        for (const entry of map.values()) {
-            const stats = entry.instance?.getVideoStats?.();
-            if (stats) return stats;
-        }
-        return null;
-    }
-
-    public getStats(): FluxStats {
-        let visible = 0;
-        let deferred = 0;
-        let pausedEffects = 0;
-        let hasActiveDomEffect = false;
-        const isDocHidden = Ticker.isHidden;
-
-        this.activeSet.forEach((entry) => {
-            if (!entry.instance) {
-                if (entry.pendingMount) deferred++;
-                pausedEffects++;
-                return;
-            }
-            if (entry.visible) visible++;
-            const isIdle = entry.instance.isIdle?.() ?? false;
-            if (isDocHidden || !entry.visible || entry.faulted || isIdle) {
-                pausedEffects++;
-            } else if (!entry.instance.isWebGL && entry.instance.isIdle) {
-                hasActiveDomEffect = true;
-            }
-        });
-
-        const reducedMotion =
-            typeof window !== 'undefined' &&
-            typeof window.matchMedia === 'function' &&
-            window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-        const glBridge = getWebGLBridge();
-        const glStats = glBridge
-            ? glBridge.getRenderStats()
-            : { activeRendering: 0, fps: 0, frameTimeMs: 0 };
-        let fps = Ticker.fps;
-        let frameTimeMs = Ticker.frameTimeMs;
-
-        if (!isDocHidden && glStats.activeRendering > 0 && !hasActiveDomEffect) {
-            fps = glStats.fps;
-            frameTimeMs = glStats.frameTimeMs;
-        } else if (isDocHidden) {
-            fps = 0;
-            frameTimeMs = 0;
-        }
-
-        const guard = performanceGuard.getSnapshot();
-
-        return {
-            mounted: this.activeSet.size,
-            deferred,
-            visible,
-            pausedEffects,
-            activeLoops: Ticker.isRunning ? 1 : 0,
-            registered: this.plugins.size,
-            webglContexts: glBridge ? glBridge.getActiveContexts() : 0,
-            activeContexts: glBridge ? glBridge.getActiveContexts() : 0,
-            maxWebGLContexts: glBridge
-                ? glBridge.getMaxActiveContexts()
-                : getDefaultPendingMaxWebGL(),
-            suspendedContexts: glBridge ? glBridge.getSuspendedContexts() : 0,
-            fps,
-            frameTimeMs,
-            reducedMotion,
-            protectionTier: guard.tier,
-            protectionLabel: guard.label,
-        };
-    }
-
-    /**
-     * Mounts an effect on a DOM element and returns a cleanup function.
-     * React StrictMode safe and error-isolated.
-     */
-    public apply(el: HTMLElement, name: string, options: FXOptions = {}): () => void {
-        const plugin = this.plugins.get(name);
-        if (!plugin) {
-            console.warn(`[FluxFX] Effect "${name}" is not registered.`);
-            return () => { };
-        }
-
-        let map = this.activeByElement.get(el);
-        if (!map) {
-            map = new Map();
-            this.activeByElement.set(el, map);
-        }
-
-        const prev = map.get(name);
-        if (prev) {
-            prev.destroy();
-        }
-
-        let isCleanedUp = false;
-
-        const entry: ActiveEntry = {
-            el,
-            name,
-            plugin,
-            instance: null,
-            options: { ...options },
-            visible: true,
-            faulted: false,
-            pendingMount: false,
-            cancelDeferred: null,
-            unobserve: null,
-            destroy: () => {
-                if (isCleanedUp) return;
-                isCleanedUp = true;
-                this.unmountEntryInstance(entry);
-                this.activeSet.delete(entry);
-                map?.delete(name);
-                this.cleanupEmptyEngine();
-            },
+        const bindWake = (en: ActiveEntry) => {
+            en.i?.onWake?.(() => { if (active.has(en)) syncTicker(); });
         };
 
-        map.set(name, entry);
-        this.activeSet.add(entry);
-        this.ensureVisibilitySub();
-        this.syncResizeWatcher();
-
-        if (this.isDeviceAllowed(entry.options)) {
-            this.scheduleEntryMount(entry);
-        }
-
-        this.syncTickerState();
-
-        return entry.destroy;
-    }
-
-    /**
-     * Hot-updates options on an already-mounted effect without destroying its WebGL context.
-     * Falls back to seamless in-place remount if the plugin does not implement setOptions().
-     */
-    public update(el: HTMLElement, name: string, options: FXOptions = {}): boolean {
-        const map = this.activeByElement.get(el);
-        const entry = map?.get(name);
-        if (!entry) return false;
-
-        entry.options = { ...entry.options, ...options };
-        const merged = entry.options;
-        this.syncResizeWatcher();
-
-        // Keep preload hints synchronized if image sources changed before or after mount
-        if (merged.preload !== false && typeof document !== 'undefined') {
-            const preloads = extractTexturePreloads(merged, merged.priority ?? false);
-            if (preloads.length > 0) injectPreloadLinks(preloads);
-        }
-
-        const allowed = this.isDeviceAllowed(merged);
-        if (!allowed) {
-            this.unmountEntryInstance(entry);
-            this.syncTickerState();
-            return true;
-        }
-        if (!entry.instance) {
-            if (entry.pendingMount) {
-                // Still awaiting deferred hydration/visibility — updated options will apply on mount
-                return true;
-            }
-            this.scheduleEntryMount(entry);
-            this.syncTickerState();
-            return true;
-        }
-
-        if (entry.instance.setOptions) {
-            try {
-                entry.instance.setOptions(merged);
-                this.syncTickerState();
-                return true;
-            } catch (err) {
-                console.error(`[FluxFX] Hot-update error in "${name}":`, err);
-                return false;
-            }
-        }
-
-        // Fallback: swap instance in-place while preserving existing cleanup handle
-        try {
-            const prev = entry.instance;
-            entry.instance = null;
-            prev.destroy();
-            entry.instance = entry.plugin.mount(el, merged);
-            entry.faulted = false;
-            this.bindWake(entry);
-            if (!entry.visible || Ticker.isHidden) {
-                entry.instance.pause?.();
-            }
-            this.syncTickerState();
-            return true;
-        } catch (err) {
-            entry.instance = null;
-            entry.faulted = true;
-            console.error(`[FluxFX] Fallback remount error in "${name}":`, err);
-            this.syncTickerState();
-            return false;
-        }
-    }
-
-    public scan(root: ParentNode = document): void {
-        if (typeof document === 'undefined') return;
-        const nodes = Array.from(root.querySelectorAll<HTMLElement>('[data-fx]'));
-        if (
-            typeof HTMLElement !== 'undefined' &&
-            root instanceof HTMLElement &&
-            root.hasAttribute('data-fx')
-        ) {
-            nodes.unshift(root);
-        }
-
-        nodes.forEach((el) => {
-            const raw = el.getAttribute('data-fx');
-            if (!raw) return;
-
-            const names = raw.trim().split(/\s+/).filter(Boolean);
-            const options = this.parseDatasetOptions(el);
-            const existing = this.activeByElement.get(el);
-
-            names.forEach((name) => {
-                if (!existing?.has(name)) {
-                    this.apply(el, name, options);
-                }
-            });
-        });
-    }
-
-    private pendingInitRoots = new Set<ParentNode>();
-    private domContentLoadedBound = false;
-    private pendingAutoObserve: AutoObserveOptions | null = null;
-
-    public init(root?: ParentNode, options?: InitOptions): void {
-        if (typeof document === 'undefined') return;
-        const target = root ?? document;
-        const shouldObserve = options?.observe !== false;
-
-        if (document.readyState === 'loading') {
-            this.pendingInitRoots.add(target);
-            if (shouldObserve) {
-                this.pendingAutoObserve = {
-                    root: target instanceof HTMLElement ? target : undefined,
-                    throttleMs: options?.throttleMs,
-                };
-            }
-            if (!this.domContentLoadedBound) {
-                this.domContentLoadedBound = true;
-                document.addEventListener(
-                    'DOMContentLoaded',
-                    () => {
-                        this.domContentLoadedBound = false;
-                        const roots = Array.from(this.pendingInitRoots);
-                        this.pendingInitRoots.clear();
-                        roots.forEach((r) => this.scan(r));
-                        if (this.pendingAutoObserve) {
-                            const obsOpts = this.pendingAutoObserve;
-                            this.pendingAutoObserve = null;
-                            this.startAutoObserve(obsOpts);
-                        }
-                    },
-                    { once: true }
+        const ensureObs = (): IntersectionObserver | null => {
+            if (!isWin() || typeof IntersectionObserver === 'undefined') return null;
+            if (!visObs) {
+                visObs = new IntersectionObserver(
+                    (recs) => recs.forEach((r) => visCbs.get(r.target)?.forEach((cb) => cb(r.isIntersecting))),
+                    { rootMargin: '50px' }
                 );
             }
-        } else {
-            this.scan(target);
-            if (shouldObserve) {
-                this.startAutoObserve({
-                    root: target instanceof HTMLElement ? target : undefined,
-                    throttleMs: options?.throttleMs,
+            return visObs;
+        };
+
+        const attachObs = (en: ActiveEntry) => {
+            if ((en.o.pauseWhenHidden ?? true) === false || en.uo) return;
+            const obs = ensureObs();
+            if (!obs) return;
+            let cbs = visCbs.get(en.e);
+            if (!cbs) { cbs = new Set(); visCbs.set(en.e, cbs); obs.observe(en.e); }
+            const onVis = (v: boolean) => {
+                en.v = v;
+                if (!en.i) return;
+                if (v && !Ticker.isHidden) en.i.resume?.();
+                else en.i.pause?.();
+                syncTicker();
+            };
+            cbs.add(onVis);
+            en.uo = () => {
+                cbs?.delete(onVis);
+                if (cbs && !cbs.size) { obs.unobserve(en.e); visCbs.delete(en.e); }
+            };
+        };
+
+        const mountInst = (en: ActiveEntry): boolean => {
+            if (en.i) return true;
+            cancelDeferred(en);
+            try {
+                const inst = en.p.mount(en.e, en.o);
+                en.i = inst;
+                en.f = false;
+                bindWake(en);
+                attachObs(en);
+                if (!en.v || Ticker.isHidden) inst.pause?.();
+                return true;
+            } catch (err) {
+                en.f = true;
+                logErr(en.n, err);
+                return false;
+            }
+        };
+
+        const unmountInst = (en: ActiveEntry) => {
+            cancelDeferred(en);
+            en.uo?.();
+            en.uo = null;
+            if (!en.i) return;
+            try { en.i.destroy(); } catch (err) { logErr(en.n, err); }
+            en.i = null;
+            en.v = true;
+        };
+
+        const preloadFor = (o: FXOptions, pri: boolean) => {
+            if (o.preload !== false && typeof document !== 'undefined') injectPreloadLinks(extractTexturePreloads(o, pri));
+        };
+
+        const schedMount = (en: ActiveEntry) => {
+            if (en.i || en.pm) return;
+            const mode = resolveDeferMode(en.o);
+            if (isElementNearViewport(en.e, 120) || en.o.priority === true) preloadFor(en.o, true);
+            if (mode === false || !isWin()) {
+                mountInst(en);
+                return syncTicker();
+            }
+            en.pm = true;
+            const idleMs = +(en.o.deferTimeout || 0) > 0 ? +en.o.deferTimeout! : 180;
+            const commit = () => {
+                en.cd = null;
+                en.pm = false;
+                if (active.has(en) && en.e.isConnected && isDeviceAllowed(en.o) && mountInst(en)) syncTicker();
+            };
+            const needVis = mode === 'visible' || (mode === 'auto' && (en.o.pauseWhenHidden ?? true) && !isElementNearViewport(en.e, 120));
+            if (needVis && typeof IntersectionObserver !== 'undefined') {
+                en.v = false;
+                let cancelIdle: (() => void) | null = null;
+                const io = new IntersectionObserver((recs) => {
+                    if (!recs.some((r) => r.isIntersecting)) return;
+                    io.disconnect();
+                    en.v = true;
+                    cancelIdle = scheduleIdleTask(commit, idleMs);
+                }, { rootMargin: '120px 0px', threshold: 0.01 });
+                io.observe(en.e);
+                en.cd = () => { io.disconnect(); cancelIdle?.(); cancelIdle = null; };
+                return;
+            }
+            en.cd = mode === 'idle' ? scheduleIdleTask(commit, idleMs) : scheduleAfterHydration(commit, { idleTimeout: idleMs });
+        };
+
+        const onResize = () => {
+            if (resizeRaf) return;
+            resizeRaf = requestAnimationFrame(() => {
+                resizeRaf = 0;
+                let ch = false;
+                active.forEach((en) => {
+                    if (!hasDeviceConstraints(en.o)) return;
+                    const ok = isDeviceAllowed(en.o);
+                    if (ok && !en.i && !en.pm) { schedMount(en); ch = true; }
+                    else if (!ok && (en.i || en.pm)) { unmountInst(en); ch = true; }
                 });
-            }
-        }
-    }
+                if (ch) syncTicker();
+            });
+        };
 
-    /**
-     * Destroys all mounted effects on `root` and any descendants inside `root`.
-     * Prevents WebGL context and listener leaks when fragments are removed from the DOM.
-     */
-    public destroyElement(root: HTMLElement): number {
-        if (!root) return 0;
-        let count = 0;
-        const entries = Array.from(this.activeSet);
-        for (let i = 0; i < entries.length; i++) {
-            const entry = entries[i];
-            if (entry.el === root || root.contains(entry.el)) {
-                entry.destroy();
-                count++;
-            }
-        }
-        return count;
-    }
-
-    /**
-     * Destroys any mounted effects whose target elements are no longer connected to the DOM.
-     * Safe for node moves/reparenting because moved nodes remain `isConnected === true`.
-     */
-    public pruneDisconnected(): number {
-        let count = 0;
-        const entries = Array.from(this.activeSet);
-        for (let i = 0; i < entries.length; i++) {
-            const entry = entries[i];
-            if (!entry.el.isConnected) {
-                entry.destroy();
-                count++;
-            }
-        }
-        return count;
-    }
-
-    /**
-     * Starts a lightweight throttled MutationObserver + HTMX / Livewire / Astro lifecycle
-     * listener so dynamically swapped HTML auto-hydrates `[data-fx]` nodes and cleans up
-     * removed nodes automatically without manual refresh calls.
-     */
-    public startAutoObserve(options: AutoObserveOptions = {}): () => void {
-        if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
-            return () => {};
-        }
-        if (this.autoObserveStop) return this.autoObserveStop;
-
-        const targetRoot = options.root ?? document.body ?? document.documentElement;
-        if (!targetRoot) return () => {};
-
-        const throttleMs =
-            typeof options.throttleMs === 'number' && options.throttleMs >= 16
-                ? options.throttleMs
-                : 60;
-
-        const pendingAdded = new Set<HTMLElement>();
-        let needsPrune = false;
-        let timer = 0;
-
-        const flush = () => {
-            timer = 0;
-            if (needsPrune) {
-                needsPrune = false;
-                this.pruneDisconnected();
-            }
-            if (pendingAdded.size > 0) {
-                const batch = Array.from(pendingAdded);
-                pendingAdded.clear();
-                for (let i = 0; i < batch.length; i++) {
-                    const node = batch[i];
-                    if (node.isConnected) {
-                        this.scan(node);
-                    }
-                }
+        const syncResize = () => {
+            if (!isWin()) return;
+            let need = false;
+            active.forEach((en) => { if (!need && hasDeviceConstraints(en.o)) need = true; });
+            if (need && !hasResize) { window.addEventListener('resize', onResize, { passive: true }); hasResize = true; }
+            else if (!need && hasResize) {
+                window.removeEventListener('resize', onResize);
+                hasResize = false;
+                if (resizeRaf) { cancelAnimationFrame(resizeRaf); resizeRaf = 0; }
             }
         };
 
-        const scheduleFlush = () => {
-            if (timer) return;
-            timer = window.setTimeout(flush, throttleMs);
+        const ensureVisSub = () => {
+            if (offVis) return;
+            offVis = Ticker.onVisibilityChange((hidden) => {
+                active.forEach((en) => {
+                    if (en.f || !en.i) return;
+                    if (hidden) en.i.pause?.();
+                    else if (en.v) en.i.resume?.();
+                });
+                syncTicker();
+            });
         };
 
-        const observer = new MutationObserver((mutations) => {
-            let dirty = false;
-            for (let i = 0; i < mutations.length; i++) {
-                const m = mutations[i];
-                if (m.type !== 'childList') continue;
+        const cleanupEmpty = () => {
+            syncTicker();
+            syncResize();
+            if (!active.size && offVis) { offVis(); offVis = null; }
+        };
 
-                if (m.removedNodes.length > 0 && this.activeSet.size > 0) {
-                    needsPrune = true;
-                    dirty = true;
-                }
-
-                for (let j = 0; j < m.addedNodes.length; j++) {
-                    const n = m.addedNodes[j];
-                    if (n.nodeType !== 1) continue;
-                    const el = n as HTMLElement;
-                    if (el.hasAttribute('data-fx') || el.querySelector('[data-fx]')) {
-                        pendingAdded.add(el);
-                        dirty = true;
-                    }
-                }
-            }
-            if (dirty) scheduleFlush();
+        Object.assign(this, {
+            register: (plugin: FXPlugin) => { plugins.set(plugin.name, plugin); return this; },
+            has: (name: string) => plugins.has(name),
+            setMaxWebGLContexts: setMaxWebGLContextsBridge,
+            getVideoStats: (el: HTMLElement, name?: string) => {
+                const m = byEl.get(el);
+                if (!m) return null;
+                if (name) return m.get(name)?.i?.getVideoStats?.() ?? null;
+                for (const en of m.values()) { const s = en.i?.getVideoStats?.(); if (s) return s; }
+                return null;
+            },
+            getStats: () => {
+                let visible = 0, deferred = 0, pausedEffects = 0, hasDom = false;
+                const hid = Ticker.isHidden;
+                active.forEach((en) => {
+                    if (!en.i) { if (en.pm) deferred++; pausedEffects++; return; }
+                    if (en.v) visible++;
+                    const idl = en.i.isIdle?.() ?? false;
+                    if (hid || !en.v || en.f || idl) pausedEffects++;
+                    else if (!en.i.isWebGL && en.i.isIdle) hasDom = true;
+                });
+                const gl = getWebGLBridge();
+                const gls = gl ? gl.getRenderStats() : { activeRendering: 0, fps: 0, frameTimeMs: 0 };
+                const activeContexts = gl ? gl.getActiveContexts() : 0;
+                let fps = hid ? 0 : Ticker.fps, frameTimeMs = hid ? 0 : Ticker.frameTimeMs;
+                if (!hid && gls.activeRendering > 0 && !hasDom) { fps = gls.fps; frameTimeMs = gls.frameTimeMs; }
+                const g = performanceGuard.getSnapshot();
+                return {
+                    mounted: active.size,
+                    deferred,
+                    visible,
+                    pausedEffects,
+                    activeLoops: Ticker.isRunning ? Ticker.activeCount : 0,
+                    registered: plugins.size,
+                    webglContexts: activeContexts,
+                    activeContexts,
+                    maxWebGLContexts: gl ? gl.getMaxActiveContexts() : getDefaultPendingMaxWebGL(),
+                    suspendedContexts: gl ? gl.getSuspendedContexts() : 0,
+                    fps,
+                    frameTimeMs,
+                    reducedMotion: isReducedMotionPreferred(),
+                    protectionTier: g.tier,
+                    protectionLabel: g.label,
+                };
+            },
         });
 
-        observer.observe(targetRoot, { childList: true, subtree: true });
+        const apply = (el: HTMLElement, name: string, options: FXOptions = {}): (() => void) => {
+            const plugin = plugins.get(name);
+            if (!plugin) { console.warn(`[FluxFX] Effect "${name}" is not registered.`); return () => {}; }
+            let map = byEl.get(el);
+            if (!map) { map = new Map(); byEl.set(el, map); }
+            map.get(name)?.d();
+            let dead = false;
+            const en: ActiveEntry = {
+                e: el, n: name, p: plugin, i: null, o: { ...options }, v: true, f: false, pm: false, cd: null, uo: null,
+                d: () => {
+                    if (dead) return;
+                    dead = true;
+                    unmountInst(en);
+                    active.delete(en);
+                    map?.delete(name);
+                    cleanupEmpty();
+                },
+            };
+            map.set(name, en);
+            active.add(en);
+            ensureVisSub();
+            syncResize();
+            if (isDeviceAllowed(en.o)) schedMount(en);
+            syncTicker();
+            return en.d;
+        };
 
-        const onHtmxSwap = (evt: Event) => {
-            const detail = (evt as CustomEvent<{ target?: HTMLElement; elt?: HTMLElement }>).detail;
-            const swapTarget =
-                (detail?.target instanceof HTMLElement && detail.target) ||
-                (detail?.elt instanceof HTMLElement && detail.elt) ||
-                (evt.target instanceof HTMLElement && evt.target) ||
-                document.body;
-            this.pruneDisconnected();
-            if (swapTarget && swapTarget.isConnected) {
-                this.scan(swapTarget);
+        const update = (el: HTMLElement, name: string, options: FXOptions = {}): boolean => {
+            const en = byEl.get(el)?.get(name);
+            if (!en) return false;
+            const m = (en.o = { ...en.o, ...options });
+            syncResize();
+            preloadFor(m, m.priority ?? false);
+            if (!isDeviceAllowed(m)) { unmountInst(en); syncTicker(); return true; }
+            if (!en.i) { if (!en.pm) { schedMount(en); syncTicker(); } return true; }
+            if (en.i.setOptions) {
+                try { en.i.setOptions(m); syncTicker(); return true; }
+                catch (err) { logErr(name, err); return false; }
+            }
+            try {
+                const prev = en.i;
+                en.i = null;
+                prev.destroy();
+                return mountInst(en) && (syncTicker(), true);
+            } catch (err) {
+                en.i = null;
+                en.f = true;
+                logErr(name, err);
+                syncTicker();
+                return false;
             }
         };
 
-        const onLivewireNavigated = () => {
-            this.pruneDisconnected();
-            this.scan(document);
+        const scan = (root: ParentNode = document) => {
+            if (typeof document === 'undefined') return;
+            const nodes = Array.from(root.querySelectorAll<HTMLElement>('[data-fx]'));
+            if (typeof HTMLElement !== 'undefined' && root instanceof HTMLElement && root.hasAttribute('data-fx')) nodes.unshift(root);
+            nodes.forEach((el) => {
+                const raw = el.getAttribute('data-fx');
+                if (!raw) return;
+                const opts = parseDatasetOptions(el);
+                const ex = byEl.get(el);
+                raw.trim().split(/\s+/).filter(Boolean).forEach((name) => { if (!ex?.has(name)) apply(el, name, opts); });
+            });
         };
 
-        const onAstroBeforeSwap = () => {
-            this.destroyTransient();
+        const dropWhere = (pred: (en: ActiveEntry) => boolean): number => {
+            let c = 0;
+            [...active].forEach((en) => { if (pred(en)) { en.d(); c++; } });
+            return c;
+        };
+        const resetEmpty = () => {
+            if (!active.size) { getWebGLBridge()?.purgeRecycledContexts(); performanceGuard.resetAll(true); }
+        };
+        const pruneDisconnected = (): number => dropWhere((en) => !en.e.isConnected);
+        const destroyTransient = () => {
+            dropWhere((en) => !en.e.closest('[data-astro-transition-persist]'));
+            resetEmpty();
         };
 
-        const onAstroPageLoad = () => {
-            this.pruneDisconnected();
-            this.scan(document);
-        };
-
-        document.addEventListener('htmx:afterSwap', onHtmxSwap);
-        document.addEventListener('htmx:afterSettle', onHtmxSwap);
-        document.addEventListener('livewire:navigated', onLivewireNavigated);
-        document.addEventListener('astro:before-swap', onAstroBeforeSwap);
-        document.addEventListener('astro:page-load', onAstroPageLoad);
-
-        const stop = () => {
-            observer.disconnect();
-            if (timer) {
-                window.clearTimeout(timer);
+        const startAutoObserve = (options: AutoObserveOptions = {}): (() => void) => {
+            if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return () => {};
+            if (autoStop) return autoStop;
+            const root = options.root ?? document.body ?? document.documentElement;
+            if (!root) return () => {};
+            const ms = typeof options.throttleMs === 'number' && options.throttleMs >= 16 ? options.throttleMs : 60;
+            const added = new Set<HTMLElement>();
+            let prune = false, timer = 0;
+            const flush = () => {
                 timer = 0;
-            }
-            pendingAdded.clear();
-            document.removeEventListener('htmx:afterSwap', onHtmxSwap);
-            document.removeEventListener('htmx:afterSettle', onHtmxSwap);
-            document.removeEventListener('livewire:navigated', onLivewireNavigated);
-            document.removeEventListener('astro:before-swap', onAstroBeforeSwap);
-            document.removeEventListener('astro:page-load', onAstroPageLoad);
-            if (this.autoObserveStop === stop) {
-                this.autoObserveStop = null;
-            }
+                if (prune) { prune = false; pruneDisconnected(); }
+                if (added.size) { const b = Array.from(added); added.clear(); b.forEach((n) => n.isConnected && scan(n)); }
+            };
+            const obs = new MutationObserver((muts) => {
+                let d = false;
+                for (const m of muts) {
+                    if (m.removedNodes.length && active.size) prune = d = true;
+                    m.addedNodes.forEach((n) => {
+                        if (n.nodeType === 1 && ((n as HTMLElement).hasAttribute('data-fx') || (n as HTMLElement).querySelector('[data-fx]'))) {
+                            added.add(n as HTMLElement);
+                            d = true;
+                        }
+                    });
+                }
+                if (d && !timer) timer = window.setTimeout(flush, ms);
+            });
+            obs.observe(root, { childList: true, subtree: true });
+
+            const asEl = (v: unknown) => (v instanceof HTMLElement ? v : null);
+            const onHtmx = (evt: Event) => {
+                const det = (evt as CustomEvent<{ target?: HTMLElement; elt?: HTMLElement }>).detail;
+                const t = asEl(det?.target) || asEl(det?.elt) || asEl(evt.target) || document.body;
+                pruneDisconnected();
+                if (t?.isConnected) scan(t);
+            };
+            const onNav = () => { pruneDisconnected(); scan(document); };
+            const evs: ReadonlyArray<readonly [string, EventListener]> = [
+                ['htmx:afterSwap', onHtmx],
+                ['htmx:afterSettle', onHtmx],
+                ['livewire:navigated', onNav],
+                ['astro:before-swap', destroyTransient],
+                ['astro:page-load', onNav],
+            ];
+            toggleEvents(document, evs, true);
+            const stop = () => {
+                obs.disconnect();
+                if (timer) { window.clearTimeout(timer); timer = 0; }
+                added.clear();
+                toggleEvents(document, evs, false);
+                if (autoStop === stop) autoStop = null;
+            };
+            return (autoStop = stop);
         };
 
-        this.autoObserveStop = stop;
-        return stop;
-    }
-
-    public stopAutoObserve(): void {
-        this.autoObserveStop?.();
-    }
-
-    /**
-     * Re-reads dataset attributes on an element and hot-updates or remounts its effects.
-     * Essential for live page builders (Elementor, Bricks, Gutenberg, Divi).
-     */
-    public refresh(el: HTMLElement): void {
-        if (!el || !el.isConnected) return;
-        const raw = el.getAttribute('data-fx') || '';
-        const wanted = new Set(raw.trim().split(/\s+/).filter(Boolean));
-        const existing = this.activeByElement.get(el);
-
-        if (existing) {
-            for (const [name, entry] of Array.from(existing.entries())) {
-                if (!wanted.has(name)) {
-                    entry.destroy();
+        Object.assign(this, {
+            apply,
+            update,
+            scan,
+            pruneDisconnected,
+            destroyTransient,
+            startAutoObserve,
+            stopAutoObserve: () => autoStop?.(),
+            init: (root?: ParentNode, options?: InitOptions) => {
+                if (typeof document === 'undefined') return;
+                const t = root ?? document;
+                const obsCfg = options?.observe !== false ? { root: t instanceof HTMLElement ? t : undefined, throttleMs: options?.throttleMs } : null;
+                if (document.readyState === 'loading') {
+                    initRoots.add(t);
+                    if (obsCfg) pendObs = obsCfg;
+                    if (!dclBound) {
+                        dclBound = true;
+                        document.addEventListener('DOMContentLoaded', () => {
+                            dclBound = false;
+                            initRoots.forEach((r) => scan(r));
+                            initRoots.clear();
+                            if (pendObs) { const c = pendObs; pendObs = null; startAutoObserve(c); }
+                        }, { once: true });
+                    }
+                } else {
+                    scan(t);
+                    if (obsCfg) startAutoObserve(obsCfg);
                 }
-            }
-        }
-
-        if (wanted.size === 0) return;
-        const options = this.parseDatasetOptions(el);
-        wanted.forEach((name) => {
-            if (existing?.has(name)) {
-                this.update(el, name, options);
-            } else {
-                this.apply(el, name, options);
-            }
+            },
+            destroyElement: (root: HTMLElement) => (root ? dropWhere((en) => en.e === root || root.contains(en.e)) : 0),
+            refresh: (el: HTMLElement) => {
+                if (!el?.isConnected) return;
+                const wanted = new Set((el.getAttribute('data-fx') || '').trim().split(/\s+/).filter(Boolean));
+                const ex = byEl.get(el);
+                if (ex) [...ex.entries()].forEach(([n, en]) => { if (!wanted.has(n)) en.d(); });
+                if (!wanted.size) return;
+                const opts = parseDatasetOptions(el);
+                wanted.forEach((n) => (ex?.has(n) ? update(el, n, opts) : apply(el, n, opts)));
+            },
+            destroyAll: () => {
+                dropWhere(() => true);
+                visObs?.disconnect();
+                visObs = null;
+                resetEmpty();
+            },
         });
-    }
-
-    public destroyAll(): void {
-        const entries = Array.from(this.activeSet);
-        for (let i = 0; i < entries.length; i++) {
-            entries[i].destroy();
-        }
-        this.visibilityObserver?.disconnect();
-        this.visibilityObserver = null;
-        getWebGLBridge()?.purgeRecycledContexts();
-        performanceGuard.resetAll(true);
-    }
-
-    /** Destroys mounted effects except those inside Astro transition:persist subtrees. */
-    public destroyTransient(): void {
-        const entries = Array.from(this.activeSet);
-        for (let i = 0; i < entries.length; i++) {
-            const el = entries[i].el;
-            if (el.closest('[data-astro-transition-persist]')) continue;
-            entries[i].destroy();
-        }
-        if (this.activeSet.size === 0) {
-            getWebGLBridge()?.purgeRecycledContexts();
-            performanceGuard.resetAll(true);
-        }
-    }
-
-    private splitSafeList(raw: string): string[] {
-        const out: string[] = [];
-        let cur = '';
-        let depth = 0;
-        for (let i = 0; i < raw.length; i++) {
-            const ch = raw[i];
-            if (ch === '(') depth++;
-            else if (ch === ')' && depth > 0) depth--;
-            if (ch === ',' && depth === 0) {
-                // Keep data:image/...;base64,... intact
-                if (/^data:[^,]*$/i.test(cur.trim())) {
-                    cur += ch;
-                    continue;
-                }
-                const item = cur.trim();
-                if (item) out.push(item);
-                cur = '';
-            } else {
-                cur += ch;
-            }
-        }
-        const last = cur.trim();
-        if (last) out.push(last);
-        return out;
-    }
-
-    private parseDatasetOptions(el: HTMLElement): FXOptions {
-        const opts: FXOptions = {};
-        const booleanProps = new Set([
-            'preserveBg',
-            'adaptToSurface',
-            'interactive',
-            'trackScroll',
-            'glare',
-            'offscreen',
-            'dynamicResolution',
-            'pauseWhenHidden',
-            'respectReducedMotion',
-            'eager',
-            'progressive',
-            'preload',
-            'priority',
-            'nativeFallback',
-            'ambient',
-            'clickReveal',
-            'focused',
-            'wrap',
-            'clickToFocus',
-            'disableOnMobile',
-            'disableOnDesktop',
-            'clamp',
-            'invert',
-            'returnToIdle',
-            'autoSwing',
-            'draggable',
-            'cycleOnSwing',
-            'clipBoth',
-            'allowHtml',
-            'ropeHalo',
-            'dynamicShadow',
-            'badgeGlint',
-            'shadow',
-            'hideNavOnEnd',
-            'lightMode',
-            'parallax',
-            'persistentFeedback',
-            'feedbackFloat',
-            'smooth',
-            'autoHideNav',
-            'fadeHidden',
-            'autoPeek',
-            'divider',
-            'once',
-            'crossfade',
-            'loop',
-            'scramble',
-            'cursor',
-            'doubleClickReset',
-            'resetOnDoubleClick',
-            'persistent',
-            'debugZones',
-            'idleLife',
-            'pinchAnywhere',
-            'memory',
-            'watchTyping',
-            'grabScroll',
-            'scrollPush',
-            'frostedOverlay',
-            'hideCursor',
-            'invertSilhouette',
-            'showWhenIdle',
-            'condensation',
-            'multiTouch',
-            'lumaReveal',
-        ]);
-        const stringProps = new Set([
-            'text',
-            'prefix',
-            'suffix',
-            'scrambleChars',
-            'cursorChar',
-            'badge',
-            'badgeImage',
-            'badgeAlt',
-            'selector',
-            'tabSelector',
-            'cardSelector',
-            'navSelector',
-            'nav',
-            'src',
-            'media',
-            'baseSrc',
-            'revealSrc',
-            'topSrc',
-            'bottomSrc',
-            'baseImage',
-            'revealImage',
-            'depthMap',
-            'depthSrc',
-            'hurtSrc',
-            'angrySrc',
-            'shySrc',
-            'happySrc',
-            'blinkSrc',
-            'talkSrc',
-            'blushColor',
-            'expressionMask',
-            'deformMode',
-            'audioSelector',
-            'paperColor',
-            'paperTint',
-            'shadowColor',
-            'color',
-            'bgColor',
-            'strokeColor',
-            'glareColor',
-            'dividerColor',
-            'ropeColor',
-            'badgeBg',
-            'badgeColor',
-            'locale',
-            'separator',
-            'defer',
-            'silhouetteSrc',
-            'depthMapSrc',
-            'relaxedDepthMapSrc',
-            'handColor',
-            'blendMode',
-            'tone',
-            'videoLayout',
-            'videoPoster',
-        ]);
-        const listProps = new Set(['colors', 'lightColors', 'darkColors', 'scrollColors', 'frames', 'sources', 'devices']);
-
-        for (const [key, rawVal] of Object.entries(el.dataset)) {
-            if (!key.startsWith('fx') || key === 'fx' || rawVal === undefined) continue;
-            const rawProp = key.slice(2);
-            const prop = rawProp.charAt(0).toLowerCase() + rawProp.slice(1);
-            const trimmed = rawVal.trim();
-            const lower = trimmed.toLowerCase();
-
-            if (trimmed === '' && booleanProps.has(prop)) {
-                opts[prop] = true;
-            } else if (lower === 'true') {
-                opts[prop] = true;
-            } else if (lower === 'false') {
-                opts[prop] = false;
-            } else if (
-                (prop === 'slides' || prop === 'customZones') &&
-                trimmed.startsWith('[')
-            ) {
-                try {
-                    const parsed = JSON.parse(trimmed);
-                    if (Array.isArray(parsed)) opts[prop] = parsed;
-                } catch {
-                    // ignore malformed JSON array attribute
-                }
-            } else if (
-                (prop === 'states' || prop === 'watchFocus' || prop === 'watchHover') &&
-                trimmed.startsWith('{')
-            ) {
-                try {
-                    const parsed = JSON.parse(trimmed);
-                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) opts[prop] = parsed;
-                } catch {
-                    // ignore malformed JSON object attribute
-                }
-            } else if (listProps.has(prop)) {
-                opts[prop] = this.splitSafeList(trimmed);
-            } else if (prop === 'zones') {
-                opts.zones = trimmed
-                    .split(',')
-                    .map((s) => Number(s.trim()))
-                    .filter((n) => Number.isFinite(n));
-            } else if (
-                !stringProps.has(prop) &&
-                trimmed !== '' &&
-                Number.isFinite(Number(trimmed)) &&
-                !/^0x/i.test(trimmed)
-            ) {
-                opts[prop] = Number(trimmed);
-            } else {
-                opts[prop] = trimmed;
-            }
-        }
-        return opts;
     }
 }
 
-const globalEngineHost = globalThis as unknown as { __FLUXFX_ENGINE__?: FluxEngine };
-export const engine: FluxEngine =
-    globalEngineHost.__FLUXFX_ENGINE__ ??
-    (globalEngineHost.__FLUXFX_ENGINE__ = new FluxEngine());
+const gHost = globalThis as unknown as { __FLUXFX_ENGINE__?: FluxEngine };
+export const engine: FluxEngine = gHost.__FLUXFX_ENGINE__ ?? (gHost.__FLUXFX_ENGINE__ = new FluxEngine());
 export const Engine = engine;

@@ -2,51 +2,14 @@ import type { FluxEngine } from './Engine';
 import type { FXOptions } from './types';
 
 export type SceneEffectName =
-    | 'aurora'
-    | 'liquid-metal'
-    | 'fluid'
-    | 'ink'
-    | 'aetheria'
-    | 'prism-3d'
-    | 'brush-reveal'
-    | 'fracture-surface-reveal'
-    | 'face-react'
-    | 'starfield-warp'
-    | 'tilt-3d'
-    | 'pendulum'
-    | 'magnetic'
-    | 'depth-carousel'
-    | 'motion-scrub'
-    | 'card-stack'
-    | 'card-reveal'
-    | 'typewriter'
-    | 'count-up'
-    | 'flip-card'
-    | 'frosted-hand';
+    | 'aurora' | 'liquid-metal' | 'fluid' | 'ink' | 'aetheria' | 'prism-3d'
+    | 'brush-reveal' | 'fracture-surface-reveal' | 'face-react' | 'starfield-warp'
+    | 'tilt-3d' | 'pendulum' | 'magnetic' | 'depth-carousel' | 'motion-scrub'
+    | 'card-stack' | 'card-reveal' | 'typewriter' | 'count-up' | 'flip-card' | 'frosted-hand';
 
-const SUPPORTED_SCENE_EFFECTS: ReadonlySet<string> = new Set<SceneEffectName>([
-    'aurora',
-    'liquid-metal',
-    'fluid',
-    'ink',
-    'aetheria',
-    'prism-3d',
-    'brush-reveal',
-    'fracture-surface-reveal',
-    'face-react',
-    'starfield-warp',
-    'tilt-3d',
-    'pendulum',
-    'magnetic',
-    'depth-carousel',
-    'motion-scrub',
-    'card-stack',
-    'card-reveal',
-    'typewriter',
-    'count-up',
-    'flip-card',
-    'frosted-hand',
-]);
+const SUPPORTED = new Set(
+    'aurora,liquid-metal,fluid,ink,aetheria,prism-3d,brush-reveal,fracture-surface-reveal,face-react,starfield-warp,tilt-3d,pendulum,magnetic,depth-carousel,motion-scrub,card-stack,card-reveal,typewriter,count-up,flip-card,frosted-hand'.split(',')
+);
 
 export interface SceneEffect {
     id: string;
@@ -63,89 +26,55 @@ export interface FluxScene {
 
 export interface SceneOperation extends SceneEffect {}
 
-/** Validate the JSON-friendly scene and turn it into a stable execution plan. */
-export function compileScene(scene: FluxScene): SceneOperation[] {
-    if (!scene || scene.version !== 1 || !Array.isArray(scene.effects)) {
-        throw new TypeError('[FluxFX] Scene must use version 1 and include an effects array.');
-    }
+const fail = (msg: string): never => {
+    throw new TypeError(`[FluxFX] Invalid ${msg}`);
+};
 
+export function compileScene(scene: FluxScene): SceneOperation[] {
+    if (!scene || scene.version !== 1 || !Array.isArray(scene.effects)) fail('scene');
     const ids = new Set<string>();
-    return scene.effects.map((entry, index) => {
-        if (!entry || typeof entry !== 'object') {
-            throw new TypeError(`[FluxFX] Scene effect at index ${index} must be an object.`);
-        }
-        if (!entry.id?.trim() || ids.has(entry.id)) {
-            throw new TypeError(`[FluxFX] Scene effect at index ${index} needs a unique, non-empty id.`);
-        }
-        if (!SUPPORTED_SCENE_EFFECTS.has(entry.effect)) {
-            throw new TypeError(`[FluxFX] Unsupported scene effect "${String(entry.effect)}".`);
-        }
-        if (typeof entry.target !== 'string' || !entry.target.trim()) {
-            throw new TypeError(`[FluxFX] Scene effect "${entry.id}" needs a CSS target selector.`);
-        }
-        if (entry.when !== undefined && entry.when !== 'load' && entry.when !== 'visible') {
-            throw new TypeError(`[FluxFX] Scene effect "${entry.id}" has an unsupported trigger.`);
-        }
-        // Fail early on malformed CSS selectors, before mounting any effects.
+    return scene.effects.map((e, i) => {
+        if (!e || typeof e !== 'object' || !e.id?.trim() || ids.has(e.id)) fail(`id at ${i}`);
+        if (!SUPPORTED.has(e.effect)) fail(`effect "${String(e.effect)}"`);
+        if (typeof e.target !== 'string' || !e.target.trim()) fail(`target "${e.id}"`);
+        if (e.when !== undefined && e.when !== 'load' && e.when !== 'visible') fail(`when "${e.id}"`);
         if (typeof document !== 'undefined') {
-            try {
-                document.createDocumentFragment().querySelector(entry.target);
-            } catch {
-                throw new TypeError(`[FluxFX] Scene effect "${entry.id}" has an invalid selector: ${entry.target}`);
-            }
+            try { document.createDocumentFragment().querySelector(e.target); }
+            catch { fail(`selector "${e.target}"`); }
         }
-        ids.add(entry.id);
-        return { ...entry, when: entry.when ?? 'load' };
+        ids.add(e.id);
+        return { ...e, when: e.when ?? 'load' };
     });
 }
 
-/** Mount a compiled scene under root. The returned function tears down all work. */
-export function mountScene(
-    root: ParentNode,
-    plan: SceneOperation[],
-    engine: Pick<FluxEngine, 'apply'>,
-): () => void {
+export function mountScene(root: ParentNode, plan: SceneOperation[], engine: Pick<FluxEngine, 'apply'>): () => void {
     const cleanups: Array<() => void> = [];
-    const observers: IntersectionObserver[] = [];
-    let destroyed = false;
+    const obs: IntersectionObserver[] = [];
+    let dead = false;
+    const dispose = (): void => {
+        if (dead) return;
+        dead = true;
+        obs.forEach((o) => o.disconnect());
+        cleanups.splice(0).forEach((fn) => fn());
+    };
 
-    for (const operation of plan) {
-        let targets: HTMLElement[];
-        try {
-            targets = Array.from(root.querySelectorAll<HTMLElement>(operation.target));
-        } catch {
-            // Clean up any already-mounted effects/observers before throwing
-            observers.forEach((observer) => observer.disconnect());
-            cleanups.splice(0).forEach((cleanup) => cleanup());
-            throw new TypeError(`[FluxFX] Scene effect "${operation.id}" has an invalid selector: ${operation.target}`);
-        }
-        if (typeof HTMLElement !== 'undefined' && root instanceof HTMLElement && root.matches(operation.target)) {
-            targets.unshift(root);
-        }
+    for (const op of plan) {
+        let targets: HTMLElement[] = [];
+        try { targets = Array.from(root.querySelectorAll<HTMLElement>(op.target)); }
+        catch { dispose(); fail(`selector "${op.target}"`); }
+        if (typeof HTMLElement !== 'undefined' && root instanceof HTMLElement && root.matches(op.target)) targets.unshift(root);
 
-        for (const target of targets) {
-            const mount = () => {
-                if (destroyed) return;
-                cleanups.push(engine.apply(target, operation.effect, operation.options ?? {}));
-            };
-            if (operation.when !== 'visible' || typeof IntersectionObserver === 'undefined') {
-                mount();
-                continue;
-            }
-            const observer = new IntersectionObserver((entries) => {
-                if (!entries.some((entry) => entry.isIntersecting)) return;
-                observer.disconnect();
+        for (const el of targets) {
+            const mount = () => { if (!dead) cleanups.push(engine.apply(el, op.effect, op.options ?? {})); };
+            if (op.when !== 'visible' || typeof IntersectionObserver === 'undefined') { mount(); continue; }
+            const io = new IntersectionObserver((recs) => {
+                if (!recs.some((r) => r.isIntersecting)) return;
+                io.disconnect();
                 mount();
             }, { rootMargin: '50px' });
-            observer.observe(target);
-            observers.push(observer);
+            io.observe(el);
+            obs.push(io);
         }
     }
-
-    return () => {
-        if (destroyed) return;
-        destroyed = true;
-        observers.forEach((observer) => observer.disconnect());
-        cleanups.splice(0).forEach((cleanup) => cleanup());
-    };
+    return dispose;
 }
