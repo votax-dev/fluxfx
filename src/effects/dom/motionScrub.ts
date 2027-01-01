@@ -78,6 +78,7 @@ interface ResolvedConfig {
     targetFps: number;
     tileInset: number;
     maxCacheWidth: number;
+    maxAtlasBytes?: number;
     blendMode: string;
     respectReducedMotion: boolean;
     onProgress?: (detail: MotionScrubProgressDetail) => void;
@@ -378,6 +379,7 @@ function parseConfig(options: FXOptions): ResolvedConfig {
         targetFps: clamp(Math.round(resolveNumber(options.targetFps, 0)), 0, 120),
         tileInset: clamp(resolveNumber(options.tileInset, 0.016), 0, 0.08),
         maxCacheWidth: clamp(Math.round(resolveNumber(options.maxCacheWidth, 720)), 160, 1920),
+        maxAtlasBytes: resolveOptionalNumber(options.maxAtlasBytes),
         blendMode: resolveString(options.blendMode, 'normal') || 'normal',
         respectReducedMotion: options.respectReducedMotion ?? true,
         onProgress: typeof options.onProgress === 'function' ? options.onProgress : undefined,
@@ -680,6 +682,8 @@ export const motionScrubEffect: FXPlugin = {
         // Media state
         let activeMode: 'atlas' | 'sprite' | 'frames' | 'video' = 'atlas';
         let cachedFrames: Array<CachedFrame | null> = [];
+        let allocatedAtlasBytes = 0;
+        let effectiveMaxCacheWidth = cfg.maxCacheWidth;
         let blinkFrame: CachedFrame | null = null;
         let spriteImage: HTMLImageElement | null = null;
         let posterImage: HTMLImageElement | null = null;
@@ -901,16 +905,37 @@ export const motionScrubEffect: FXPlugin = {
             }
         };
 
+        const resolveAtlasByteBudget = (): number => {
+            if (typeof cfg.maxAtlasBytes === 'number' && cfg.maxAtlasBytes > 0) {
+                return cfg.maxAtlasBytes;
+            }
+            const isMobileViewport =
+                typeof window !== 'undefined' && (window.innerWidth || 1024) <= 768;
+            const isMobileUa =
+                typeof navigator !== 'undefined' &&
+                /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+            const isMobile = isMobileViewport || isMobileUa || Boolean(coarsePointerQuery?.matches);
+            return isMobile ? 28 * 1024 * 1024 : 48 * 1024 * 1024;
+        };
+
+        const syncModeAttrs = () => {
+            el.setAttribute('data-fx-scrub-mode', activeMode);
+            el.setAttribute('data-fx-atlas-bytes', String(allocatedAtlasBytes));
+        };
+
         const releaseFrames = () => {
             for (let i = 0; i < cachedFrames.length; i++) {
                 closeBitmap(cachedFrames[i]);
             }
             cachedFrames = [];
+            allocatedAtlasBytes = 0;
+            effectiveMaxCacheWidth = cfg.maxCacheWidth;
             closeBitmap(blinkFrame);
             blinkFrame = null;
             spriteImage = null;
             mediaReady = false;
             lastDrawnFrame = -1;
+            syncModeAttrs();
         };
 
         const syncCanvasSize = (force = false) => {
@@ -1237,10 +1262,11 @@ export const motionScrubEffect: FXPlugin = {
             sx = 0,
             sy = 0,
             sw = srcW,
-            sh = srcH
+            sh = srcH,
+            widthCap = effectiveMaxCacheWidth
         ): Promise<CachedFrame | null> => {
             if (sw <= 0 || sh <= 0) return null;
-            const scale = Math.min(1, cfg.maxCacheWidth / sw);
+            const scale = Math.min(1, widthCap / sw);
             const w = Math.max(1, Math.round(sw * scale));
             const h = Math.max(1, Math.round(sh * scale));
 
@@ -1444,18 +1470,51 @@ export const motionScrubEffect: FXPlugin = {
             videoDuration = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
             if (!videoDuration || videoEl.videoWidth <= 0) return;
 
-            if (cfg.mode === 'video' || !corsAllowed) {
+            const switchToSingleFlightVideoFallback = () => {
+                for (let k = 0; k < cachedFrames.length; k++) closeBitmap(cachedFrames[k]);
+                cachedFrames = [];
+                allocatedAtlasBytes = 0;
                 activeMode = 'video';
                 canvas.style.display = 'none';
                 videoEl.style.display = 'block';
                 mediaReady = true;
+                syncModeAttrs();
                 renderProgress(curProgress, true);
+            };
+
+            if (cfg.mode === 'video' || !corsAllowed) {
+                switchToSingleFlightVideoFallback();
                 return;
             }
 
-            activeMode = 'atlas';
+            // Byte-budgeted atlas guard (<= 48 MB desktop, <= 28 MB mobile):
+            // Auto-downscale decode dimensions or fall back cleanly to single-flight 'video' mode.
             const total = cfg.frameCount;
+            const atlasBudget = resolveAtlasByteBudget();
+            const initScale = Math.min(1, cfg.maxCacheWidth / videoEl.videoWidth);
+            const initW = Math.max(1, Math.round(videoEl.videoWidth * initScale));
+            const initH = Math.max(1, Math.round(videoEl.videoHeight * initScale));
+            const estTotalBytes = initW * initH * 4 * total;
+
+            let captureWidthCap = cfg.maxCacheWidth;
+            if (estTotalBytes > atlasBudget) {
+                const downscaledW = Math.floor(initW * Math.sqrt(atlasBudget / estTotalBytes));
+                const downscaledH = Math.max(
+                    1,
+                    Math.round(videoEl.videoHeight * (downscaledW / Math.max(1, videoEl.videoWidth)))
+                );
+                if (downscaledW < 240 || downscaledW * downscaledH * 4 * total > atlasBudget) {
+                    switchToSingleFlightVideoFallback();
+                    return;
+                }
+                captureWidthCap = downscaledW;
+            }
+            effectiveMaxCacheWidth = captureWidthCap;
+
+            activeMode = 'atlas';
             cachedFrames = new Array(total).fill(null);
+            allocatedAtlasBytes = 0;
+            syncModeAttrs();
 
             const { start, span } = getEffectiveWindow(videoDuration);
             const idleIdx = clamp(Math.round(curProgress * (total - 1)), 0, total - 1);
@@ -1492,24 +1551,35 @@ export const motionScrubEffect: FXPlugin = {
                 if (!seekOk || gen !== loadGeneration || isDestroyed) return;
 
                 try {
-                    const frame = await captureFrameToCache(videoEl, videoEl.videoWidth, videoEl.videoHeight);
+                    const frame = await captureFrameToCache(
+                        videoEl,
+                        videoEl.videoWidth,
+                        videoEl.videoHeight,
+                        0,
+                        0,
+                        videoEl.videoWidth,
+                        videoEl.videoHeight,
+                        captureWidthCap
+                    );
                     if (gen !== loadGeneration || isDestroyed) {
                         closeBitmap(frame);
                         return;
                     }
+                    const frameBytes = frame ? frame.width * frame.height * 4 : 0;
+                    if (allocatedAtlasBytes + frameBytes > atlasBudget) {
+                        closeBitmap(frame);
+                        switchToSingleFlightVideoFallback();
+                        return;
+                    }
                     cachedFrames[i] = frame;
+                    allocatedAtlasBytes += frameBytes;
                     mediaReady = true;
+                    syncModeAttrs();
                     if (i === idleIdx || i === Math.round(curProgress * (total - 1))) {
                         renderProgress(curProgress, true);
                     }
                 } catch {
-                    for (let k = 0; k < cachedFrames.length; k++) closeBitmap(cachedFrames[k]);
-                    cachedFrames = [];
-                    activeMode = 'video';
-                    canvas.style.display = 'none';
-                    videoEl.style.display = 'block';
-                    mediaReady = true;
-                    renderProgress(curProgress, true);
+                    switchToSingleFlightVideoFallback();
                     return;
                 }
 
@@ -1517,8 +1587,10 @@ export const motionScrubEffect: FXPlugin = {
             }
 
             if (gen === loadGeneration && !isDestroyed) {
+                videoEl.pause();
                 videoEl.removeAttribute('src');
                 videoEl.load();
+                syncModeAttrs();
                 renderProgress(curProgress, true);
             }
         };
@@ -1980,6 +2052,7 @@ export const motionScrubEffect: FXPlugin = {
                 unbindPointers();
                 window.removeEventListener('scroll', onScroll);
                 videoEl.removeEventListener('seeked', onVideoSeekedForLiveMode);
+                try { videoEl.pause(); } catch {}
                 videoEl.removeAttribute('src');
                 videoEl.load();
                 videoEl.remove();

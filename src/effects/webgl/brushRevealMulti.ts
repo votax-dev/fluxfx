@@ -1,6 +1,7 @@
 import { isVideoUrl } from '../../core/lcp';
 import { discoverElementTextureHints } from '../../core/textureHints';
 import { WebGLQuad, type WebGLQuadOptions } from '../../core/webGLQuad';
+import { createCoverageGrid } from './coverageGrid';
 import { resolveBgUniforms, resolveEffectColors } from './factory';
 import type { FXInstance, FXOptions, FXPlugin, MediaTextureSource, UniformValue } from '../../core/types';
 
@@ -149,6 +150,7 @@ uniform float uDivider;
 uniform vec3 uDividerColor;
 uniform float uSplitPos;
 uniform float uVideoLayout;
+uniform float uAtlasGutterPx;
 uniform float uLumaReveal;
 uniform float uEdgeRefraction;
 
@@ -195,17 +197,36 @@ vec2 fitUv(vec2 uv, vec2 container, vec2 media, float fitMode, vec2 posAnchor) {
   return (uv - posAnchor) * scale + posAnchor;
 }
 
-vec4 samplePackedSafe(sampler2D tex, vec2 uv, float ready, float layoutMode, bool isLayerB) {
+vec4 samplePackedSafe(
+  sampler2D tex,
+  vec2 uv,
+  vec2 texSize,
+  float ready,
+  float layoutMode,
+  float gutterPx,
+  bool isLayerB
+) {
   if (ready < 0.5) return vec4(0.0);
   // WebGLQuad uploads images & zero-copy videos with UNPACK_FLIP_Y_WEBGL = 0, so flip Y in shader
   vec2 flipped = vec2(uv.x, 1.0 - uv.y);
   if (flipped.x < 0.0 || flipped.x > 1.0 || flipped.y < 0.0 || flipped.y > 1.0) {
     return vec4(0.0);
   }
+  vec2 safeSize = max(texSize, vec2(1.0));
   if (layoutMode > 0.5 && layoutMode < 1.5) {
-    flipped.x = flipped.x * 0.5 + (isLayerB ? 0.5 : 0.0);
+    float hx = 0.5 / safeSize.x;
+    float gNorm = clamp(gutterPx / safeSize.x, 0.0, 0.25);
+    float halfW = max(0.01, 0.5 - gNorm * 0.5);
+    float lo = isLayerB ? (0.5 + gNorm * 0.5 + hx) : hx;
+    float hi = isLayerB ? (1.0 - hx) : max(lo, halfW - hx);
+    flipped.x = mix(lo, hi, flipped.x);
   } else if (layoutMode >= 1.5) {
-    flipped.y = flipped.y * 0.5 + (isLayerB ? 0.5 : 0.0);
+    float hy = 0.5 / safeSize.y;
+    float gNorm = clamp(gutterPx / safeSize.y, 0.0, 0.25);
+    float halfH = max(0.01, 0.5 - gNorm * 0.5);
+    float lo = isLayerB ? (0.5 + gNorm * 0.5 + hy) : hy;
+    float hi = isLayerB ? (1.0 - hy) : max(lo, halfH - hy);
+    flipped.y = mix(lo, hi, flipped.y);
   }
   return texture(tex, flipped);
 }
@@ -298,10 +319,10 @@ void main() {
   vec2 effTopSize = max(uTopTexSize, vec2(1.0));
   vec2 effBotSize = max(uBottomTexSize, vec2(1.0));
   if (uVideoLayout > 0.5 && uVideoLayout < 1.5) {
-    effTopSize = vec2(effTopSize.x * 0.5, effTopSize.y);
+    effTopSize = vec2(max(1.0, (effTopSize.x - uAtlasGutterPx) * 0.5), effTopSize.y);
     effBotSize = effTopSize;
   } else if (uVideoLayout >= 1.5) {
-    effTopSize = vec2(effTopSize.x, effTopSize.y * 0.5);
+    effTopSize = vec2(effTopSize.x, max(1.0, (effTopSize.y - uAtlasGutterPx) * 0.5));
     effBotSize = effTopSize;
   } else if (uLumaReveal > 0.5 && uBottomTexReady < 0.5) {
     effBotSize = effTopSize;
@@ -313,7 +334,7 @@ void main() {
 
   vec4 topCol = vec4(0.0);
   if (mask < 0.999) {
-    topCol = samplePackedSafe(uTopTex, uvTop, uTopTexReady, uVideoLayout, false);
+    topCol = samplePackedSafe(uTopTex, uvTop, uTopTexSize, uTopTexReady, uVideoLayout, uAtlasGutterPx, false);
     if (uLumaReveal > 0.5) {
       topCol.rgb = vec3(dot(topCol.rgb, vec3(0.2126, 0.7152, 0.0722)));
     }
@@ -322,11 +343,11 @@ void main() {
   vec4 botCol = vec4(0.0);
   if (mask > 0.001) {
     if (uVideoLayout > 0.5) {
-      botCol = samplePackedSafe(uTopTex, uvBot, uTopTexReady, uVideoLayout, true);
+      botCol = samplePackedSafe(uTopTex, uvBot, uTopTexSize, uTopTexReady, uVideoLayout, uAtlasGutterPx, true);
     } else if (uLumaReveal > 0.5 && uBottomTexReady < 0.5) {
-      botCol = samplePackedSafe(uTopTex, uvBot, uTopTexReady, 0.0, false);
+      botCol = samplePackedSafe(uTopTex, uvBot, uTopTexSize, uTopTexReady, 0.0, 0.0, false);
     } else {
-      botCol = samplePackedSafe(uBottomTex, uvBot, uBottomTexReady, 0.0, false);
+      botCol = samplePackedSafe(uBottomTex, uvBot, uBottomTexSize, uBottomTexReady, 0.0, 0.0, false);
     }
   }
 
@@ -496,6 +517,7 @@ function buildUniforms(
         uSplitPos: Math.max(0, Math.min(1, splitPos)),
         uAutoPeek: toBool(options.autoPeek, mode !== 'split' && !persistent) ? 1.0 : 0.0,
         uVideoLayout: resolveVideoLayoutNum(options.videoLayout),
+        uAtlasGutterPx: Math.max(0, toNum(options.atlasGutter, 0)),
         uLumaReveal: toBool(options.lumaReveal, false) ? 1.0 : 0.0,
         uEdgeRefraction: Math.max(0, Math.min(0.06, toNum(options.edgeRefraction, defaultRefraction))),
     };
@@ -594,7 +616,8 @@ export const brushRevealMultiEffect: FXPlugin = {
         let suppressStamp = false;
         let peekElapsed = 0;
         let hasInteracted = false;
-        let estimatedCoverage = 0;
+        const coverageGrid = createCoverageGrid();
+        let prevBrushUv: [number, number] | null = null;
         let lastBrushAt = 0;
         let wakeFn: (() => void) | null = null;
 
@@ -669,12 +692,26 @@ export const brushRevealMultiEffect: FXPlugin = {
                 quad.setLayerVisibility(c < 0.998, c > 0.002);
                 return;
             }
-            const c = isRevealedAll ? 1.0 : estimatedCoverage;
-            quad.setLayerVisibility(c < 0.995, c > 0.001);
+            const [layerA, layerB] = isRevealedAll
+                ? [false, true]
+                : coverageGrid.getVisibility(isPointerBrushing);
+            quad.setLayerVisibility(layerA, layerB);
         };
 
-        const bumpBrushCoverage = (amount: number) => {
-            estimatedCoverage = Math.min(0.98, Math.max(estimatedCoverage, 0.06) + amount);
+        const stampBrushAtClient = (clientX: number, clientY: number, isMove: boolean) => {
+            const rect = cachedRect || el.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return;
+            const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+            const ny = Math.max(0, Math.min(1, 1 - (clientY - rect.top) / rect.height));
+            const aspect = rect.width / Math.max(rect.height, 1);
+            const mode = toMode(currentOptions.mode);
+            const rad = Math.max(0.03, Math.min(0.65, toNum(currentOptions.radius, mode === 'blob' ? 0.24 : 0.16)));
+            if (isMove && prevBrushUv) {
+                coverageGrid.stampSegment(prevBrushUv[0], prevBrushUv[1], nx, ny, rad, aspect, 1.0);
+            } else {
+                coverageGrid.stampCircle(nx, ny, rad, aspect, 1.0);
+            }
+            prevBrushUv = [nx, ny];
             lastBrushAt = performance.now();
             syncCoverageGate();
             quad.setPhysicsActive(true);
@@ -738,7 +775,8 @@ export const brushRevealMultiEffect: FXPlugin = {
             resetPending = true;
             hasInteracted = false;
             peekElapsed = 0;
-            estimatedCoverage = 0;
+            coverageGrid.clear();
+            prevBrushUv = null;
             targetSplitPos = Math.max(0, Math.min(1, toNum(currentOptions.restProgress, 0.5)));
             el.removeAttribute('data-fx-brushed');
             syncCoverageGate();
@@ -759,7 +797,7 @@ export const brushRevealMultiEffect: FXPlugin = {
                 targetSplitPos = inv ? 1.0 : 0.0;
             } else {
                 revealPending = true;
-                estimatedCoverage = 1.0;
+                coverageGrid.fillAll();
             }
             markInteracted();
             syncCoverageGate();
@@ -811,8 +849,9 @@ export const brushRevealMultiEffect: FXPlugin = {
                 return;
             }
             isPointerBrushing = true;
+            cachedRect = el.getBoundingClientRect();
             markInteracted();
-            bumpBrushCoverage(0.14);
+            stampBrushAtClient(e.clientX, e.clientY, false);
         };
 
         const onPointerMove = (e: PointerEvent) => {
@@ -827,25 +866,28 @@ export const brushRevealMultiEffect: FXPlugin = {
             const reqPress = resolveTriggerPress(currentOptions) > 0.5;
             if (!reqPress || isPointerBrushing) {
                 markInteracted();
-                const rad = Math.max(0.03, toNum(currentOptions.radius, 0.16));
-                bumpBrushCoverage(rad * 0.28);
+                stampBrushAtClient(e.clientX, e.clientY, true);
             }
         };
 
         const onPointerUp = () => {
             isSplitDragging = false;
             isPointerBrushing = false;
+            prevBrushUv = null;
             cachedRect = null;
+            syncCoverageGate();
         };
 
         const onPointerLeave = () => {
             isSplitDragging = false;
             isPointerBrushing = false;
+            prevBrushUv = null;
             cachedRect = null;
             if (suppressStamp) {
                 suppressStamp = false;
                 quad.setUniform('uSuppressStamp', 0);
             }
+            syncCoverageGate();
         };
 
         const onKeyDown = (e: KeyboardEvent) => {
@@ -941,21 +983,24 @@ export const brushRevealMultiEffect: FXPlugin = {
                     peekElapsed += dt;
                     quad.setUniform('uPeekElapsed', peekElapsed);
                     if (peekElapsed >= 0.3 && peekElapsed <= 2.35) {
-                        estimatedCoverage = Math.max(estimatedCoverage, 0.25);
+                        const tPeek = Math.min(1, Math.max(0, (peekElapsed - 0.35) / 1.9));
+                        const easeP = tPeek < 0.5 ? 2 * tPeek * tPeek : 1 - Math.pow(-2 * tPeek + 2, 2) * 0.5;
+                        const sx = 0.32 + easeP * 0.36;
+                        const sy = 0.58 - Math.sin(easeP * Math.PI) * 0.14;
+                        const rad = Math.max(0.03, toNum(currentOptions.radius, mode === 'blob' ? 0.24 : 0.16));
+                        coverageGrid.stampCircle(sx, sy, rad, (el.clientWidth || 16) / Math.max(el.clientHeight || 9, 1), 0.8);
                         autoPeekActive = true;
                     } else if (peekElapsed < 2.45) {
                         autoPeekActive = true;
                     }
                 }
 
-                if (decayRate > 0.001 && !isRevealedAll && estimatedCoverage > 0) {
-                    estimatedCoverage *= Math.exp(-dt * decayRate * 0.72);
-                    if (estimatedCoverage < 0.004 && !autoPeekActive && performance.now() - lastBrushAt > 400) {
-                        estimatedCoverage = 0;
-                    }
+                let gridHasActive = coverageGrid.getCounts().nonZero > 0;
+                if (decayRate > 0.001 && !isRevealedAll && gridHasActive) {
+                    gridHasActive = coverageGrid.decay(dt, decayRate * 0.72);
                 }
 
-                const healingActive = decayRate > 0.001 && estimatedCoverage > 0.001;
+                const healingActive = decayRate > 0.001 && gridHasActive;
                 const brushRecent = performance.now() - lastBrushAt < 400;
                 quad.setPhysicsActive(isPointerBrushing || autoPeekActive || healingActive || brushRecent);
                 syncCoverageGate();

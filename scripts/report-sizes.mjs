@@ -108,9 +108,10 @@ if (fs.existsSync(chunksDir)) {
     }
 }
 
-console.log('--- Tree-Shakeable npm Subpaths (/core, /dom, /webgl) ---');
+console.log('--- Tree-Shakeable npm Subpaths (/core, /dom, /webgl, /video) ---');
 for (const [subpath, file, checkNoGL, allowHybrid] of [
     ['@votax572002/fluxfx/core', 'core.js', true, false],
+    ['@votax572002/fluxfx/video', 'video.js', true, false],
     ['@votax572002/fluxfx/dom', 'dom.js', true, true],
     ['@votax572002/fluxfx/webgl', 'webgl.js', false, true],
 ]) {
