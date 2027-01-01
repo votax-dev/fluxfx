@@ -118,6 +118,11 @@ for (const [subpath, file, checkNoGL, allowHybrid] of [
     if (!fs.existsSync(full)) throw new Error(`Missing dist/${file}`);
     const graph = resolveGraph(distDir, file);
     if (checkNoGL) assertNoWebGLEngine(distDir, graph.files, subpath, allowHybrid);
+    if (file === 'core.js' && graph.gzBytes > 14.5 * 1024) {
+        throw new Error(
+            `@votax572002/fluxfx/core exceeded 14.50 KB gzipped budget (${fmtKb(graph.gzBytes)})`
+        );
+    }
     console.log(
         `  ${subpath.padEnd(40)}: ${fmtKb(graph.rawBytes).padStart(9)} min | ${fmtKb(graph.gzBytes).padStart(8)} gzip`
     );

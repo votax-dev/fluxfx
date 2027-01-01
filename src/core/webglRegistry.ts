@@ -1,3 +1,5 @@
+import type { UniformValue } from './types';
+
 export interface WebGLBridge {
     getActiveContexts(): number;
     getMaxActiveContexts(): number;
@@ -5,6 +7,7 @@ export interface WebGLBridge {
     setMaxActiveContexts(limit: number): void;
     getRenderStats(): { activeRendering: number; fps: number; frameTimeMs: number };
     purgeRecycledContexts(): void;
+    setUniformForElement?(el: HTMLElement, name: string, value: UniformValue): boolean;
 }
 
 interface GlobalWebGLBridgeHost {

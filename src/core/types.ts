@@ -245,9 +245,17 @@ export interface PerformanceOptions {
 }
 
 
+export type TickPhase = 'read' | 'write';
+
 export interface FXInstance {
     readonly isWebGL?: boolean;
+    /** Optional Phase 1 (READ) hook executed before any write/update across all active effects */
+    read?: (time: number, delta: number) => void;
     update?: (time: number, delta: number) => void;
+    /** Optional Phase 2 (WRITE) hook executed after all read hooks complete */
+    write?: (time: number, delta: number) => void;
+    /** Optional: push a live uniform update when bound via fx.shader() */
+    setUniform?: (name: string, value: UniformValue) => void;
     /** Hot-update options/uniforms without destroying & remounting WebGL context */
     setOptions?: (options: FXOptions) => void;
     /** Optional: reset interactive effect state (e.g. reseal fracture-surface-reveal mask) */

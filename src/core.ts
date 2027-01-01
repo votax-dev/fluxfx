@@ -1,5 +1,6 @@
 import { engine, FluxEngine } from './core/Engine';
 import { compileScene, mountScene } from './core/scene';
+import { fx } from './core/fx';
 import {
     extractTexturePreloads,
     injectPreloadLinks,
@@ -13,7 +14,7 @@ import {
  * `@votax572002/fluxfx/webgl` for minimal tree-shaken bundles.
  */
 export const FluxFX: FluxEngine = engine;
-export { engine, FluxEngine };
+export { engine, FluxEngine, fx };
 export { compileScene, mountScene };
 export {
     extractTexturePreloads,
@@ -25,6 +26,45 @@ export {
 export type { FluxPreloadAsset } from './core/lcp';
 export type { FluxScene, SceneEffect, SceneEffectName, SceneOperation } from './core/scene';
 export type { AutoObserveOptions, FluxStats, InitOptions } from './core/Engine';
+export type {
+    DomKeyframe,
+    DomPropKey,
+    DomPropRangeObj,
+    DomPropSpec,
+    DomPropsMap,
+    EaseFn,
+    EaseInput,
+    EaseName,
+    FluxFxApi,
+    FluxSignal,
+    FXBindingHandle,
+    FXTargetBinding,
+    PointerDriverOptions,
+    PointerSignal,
+    PointerState,
+    PointerSubscriber,
+    PointerTargetInput,
+    ReadableSignal,
+    ScrollDriverOptions,
+    ScrollSignal,
+    ScrollTargetInput,
+    ShaderTargetInput,
+    ShaderTargetOptions,
+    ShaderUniformMap,
+    ShaderUniformSpec,
+    SignalBindingItem,
+    SignalSubscriber,
+    SpringOptions,
+    SpringSignal,
+    StaggerConfig,
+    TargetElementsInput,
+    TimelineControl,
+    TimelineOptions,
+    TransformPropKey,
+    TweenPropValue,
+    TweenVars,
+    UniformSetterLike,
+} from './core/fx';
 export type {
     BrushRevealOptions,
     CardRevealOptions,

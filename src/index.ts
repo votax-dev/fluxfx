@@ -20,6 +20,7 @@ import { frostedHandEffect } from './effects/dom/frostedHand';
 import { fractureSurfaceRevealEffect } from './effects/webgl/fractureSurfaceReveal';
 import { faceReactEffect } from './effects/webgl/faceReact';
 import { compileScene, mountScene } from './core/scene';
+import { fx } from './core/fx';
 import {
     extractTexturePreloads,
     injectPreloadLinks,
@@ -52,7 +53,7 @@ engine.register(fractureSurfaceRevealEffect);
 engine.register(faceReactEffect);
 
 export const FluxFX: FluxEngine = engine;
-export { FluxEngine };
+export { FluxEngine, fx };
 export { compileScene, mountScene };
 export {
     extractTexturePreloads,
@@ -63,6 +64,45 @@ export {
 export type { FluxPreloadAsset } from './core/lcp';
 export type { FluxScene, SceneEffect, SceneEffectName, SceneOperation } from './core/scene';
 export type { AutoObserveOptions, FluxStats, InitOptions } from './core/Engine';
+export type {
+    DomKeyframe,
+    DomPropKey,
+    DomPropRangeObj,
+    DomPropSpec,
+    DomPropsMap,
+    EaseFn,
+    EaseInput,
+    EaseName,
+    FluxFxApi,
+    FluxSignal,
+    FXBindingHandle,
+    FXTargetBinding,
+    PointerDriverOptions,
+    PointerSignal,
+    PointerState,
+    PointerSubscriber,
+    PointerTargetInput,
+    ReadableSignal,
+    ScrollDriverOptions,
+    ScrollSignal,
+    ScrollTargetInput,
+    ShaderTargetInput,
+    ShaderTargetOptions,
+    ShaderUniformMap,
+    ShaderUniformSpec,
+    SignalBindingItem,
+    SignalSubscriber,
+    SpringOptions,
+    SpringSignal,
+    StaggerConfig,
+    TargetElementsInput,
+    TimelineControl,
+    TimelineOptions,
+    TransformPropKey,
+    TweenPropValue,
+    TweenVars,
+    UniformSetterLike,
+} from './core/fx';
 export { WebGLQuad } from './core/webGLQuad';
 export { createWebGLEffect } from './effects/webgl/factory';
 export type { WebGLEffectConfig } from './effects/webgl/factory';
@@ -111,6 +151,8 @@ export type {
     VideoLayoutMode,
     VideoTextureDescriptor,
 } from './core/types';
+
+(engine as unknown as Record<string, unknown>).fx = fx;
 
 if (typeof window !== 'undefined') {
     (window as unknown as Record<string, unknown>).FluxFX = engine;

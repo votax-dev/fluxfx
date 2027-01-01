@@ -1,4 +1,5 @@
-import { discoverElementTextureHints, isVideoUrl } from '../../core/lcp';
+import { isVideoUrl } from '../../core/lcp';
+import { discoverElementTextureHints } from '../../core/textureHints';
 import { createWebGLEffect, resolveBgUniforms } from './factory';
 import type { FXOptions, FXPlugin, MediaTextureSource } from '../../core/types';
 import { brushRevealMultiEffect } from './brushRevealMulti';

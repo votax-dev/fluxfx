@@ -1,6 +1,6 @@
 import { BufferPool } from '../../core/BufferPool';
 import { toHexColor } from '../../core/color';
-import { discoverElementTextureHints } from '../../core/lcp';
+import { discoverElementTextureHints } from '../../core/textureHints';
 import { WebGLQuad } from '../../core/webGLQuad';
 import type { FXOptions, FXPlugin, QualityLevel, UniformValue } from '../../core/types';
 
@@ -187,6 +187,9 @@ export function createWebGLEffect(config: WebGLEffectConfig): FXPlugin {
                 isWebGL: true,
                 update(time, delta) {
                     quad.render(time, delta);
+                },
+                setUniform(name, value) {
+                    quad.setUniform(name, value);
                 },
                 setOptions(next) {
                     const nextQuality = next.quality as QualityLevel | undefined;
