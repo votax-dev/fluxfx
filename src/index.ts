@@ -21,6 +21,16 @@ import { fractureSurfaceRevealEffect } from './effects/webgl/fractureSurfaceReve
 import { faceReactEffect } from './effects/webgl/faceReact';
 import { compileScene, mountScene } from './core/scene';
 import { fx as coreFx } from './core/fx';
+import {
+    createSharedShader,
+    mountShader,
+    SharedWebGLStage,
+    sharedWebGLStage,
+    type SharedShaderSlot,
+    type SharedSlotOptions,
+    type SharedStageOptions,
+    type SharedStageStats,
+} from './core/SharedWebGLStage';
 import { createVideoTarget, videoTarget } from './video/videoTarget';
 import {
     extractTexturePreloads,
@@ -53,15 +63,39 @@ patternEffects.forEach((fx) => engine.register(fx));
 engine.register(fractureSurfaceRevealEffect);
 engine.register(faceReactEffect);
 
+const stageApi = {
+    mount: mountShader,
+    configure: (options: SharedStageOptions) => sharedWebGLStage.configure(options),
+    getStats: (): SharedStageStats => sharedWebGLStage.getStats(),
+    pause: () => sharedWebGLStage.pause(),
+    resume: () => sharedWebGLStage.resume(),
+    destroy: () => sharedWebGLStage.destroy(),
+} as const;
+
 export const fx = {
     ...coreFx,
     video: createVideoTarget,
+    stage: stageApi,
 } as const;
 
 export type FluxFxApi = typeof fx;
 
 export const FluxFX: FluxEngine = engine;
-export { FluxEngine, createVideoTarget, videoTarget };
+export {
+    FluxEngine,
+    createVideoTarget,
+    videoTarget,
+    SharedWebGLStage,
+    sharedWebGLStage,
+    mountShader,
+    createSharedShader,
+};
+export type {
+    SharedShaderSlot,
+    SharedSlotOptions,
+    SharedStageOptions,
+    SharedStageStats,
+};
 export { compileScene, mountScene };
 export {
     extractTexturePreloads,

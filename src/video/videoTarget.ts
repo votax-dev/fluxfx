@@ -1032,12 +1032,12 @@ export function createVideoTarget(
         if (turboActive && (Math.abs(smoothedVel) < exitThresh || idleElapsed >= SETTLE_IDLE_MS)) {
             turboActive = false;
             needsExactSettle = true;
-            if (!inFlight) {
-                const exactT = snapFrameMidpoint(targetTime, false);
-                needsExactSettle = false;
-                if (shownTime === null || Math.abs(shownTime - exactT) > 0.35 / fps) {
-                    dispatchSeek(exactT, true);
-                }
+        }
+        if (!turboActive && needsExactSettle && !inFlight && pendingTarget === null) {
+            const exactT = snapFrameMidpoint(targetTime, false);
+            needsExactSettle = false;
+            if (shownTime === null || Math.abs(shownTime - exactT) > 0.35 / fps) {
+                dispatchSeek(exactT, true);
             }
         }
 

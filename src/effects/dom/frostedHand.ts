@@ -1,4 +1,9 @@
 import type { FXOptions, FXPlugin, FrostedHandBlendMode, FrostedHandTone } from '../../core/types';
+import {
+    acquireExternalWebGLContext,
+    releaseExternalWebGLContext,
+    type ExternalWebGLContextLease,
+} from '../../core/webglBudget';
 
 const INTERACTIVE_SELECTOR =
     'a, button, input, textarea, select, option, label, summary, [contenteditable="true"], [role="button"], [role="link"], [data-fx-no-grab]';
@@ -873,7 +878,11 @@ function createFboTex(
     return { tex, fbo };
 }
 
-function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void): WebGLFrostedRenderer | null {
+function createWebGLRenderer(
+    canvas: HTMLCanvasElement,
+    onAssetReady: () => void,
+    onFatalContextLoss?: () => void
+): WebGLFrostedRenderer | null {
     const gl = canvas.getContext('webgl2', {
         alpha: true,
         premultipliedAlpha: true,
@@ -1004,11 +1013,22 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
         hand2Presence: gl.getUniformLocation(progDisplay, 'uHand2Presence'),
     };
 
+    let contextLostTimer: ReturnType<typeof setTimeout> | null = null;
     const onContextLost = (e: Event) => {
         e.preventDefault();
         contextLost = true;
+        if (onFatalContextLoss && contextLostTimer === null) {
+            contextLostTimer = setTimeout(() => {
+                contextLostTimer = null;
+                if (contextLost) onFatalContextLoss();
+            }, 1200);
+        }
     };
     const onContextRestored = () => {
+        if (contextLostTimer !== null) {
+            clearTimeout(contextLostTimer);
+            contextLostTimer = null;
+        }
         contextLost = false;
         heightDirty = true;
         onAssetReady();
@@ -1248,9 +1268,13 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
         destroy() {
             primaryLoadToken++;
             relaxedLoadToken++;
+            if (contextLostTimer !== null) {
+                clearTimeout(contextLostTimer);
+                contextLostTimer = null;
+            }
             canvas.removeEventListener('webglcontextlost', onContextLost);
             canvas.removeEventListener('webglcontextrestored', onContextRestored);
-            if (!contextLost) {
+            if (!contextLost && !gl.isContextLost()) {
                 gl.deleteTexture(heightTarget.tex);
                 gl.deleteFramebuffer(heightTarget.fbo);
                 if (condA) {
@@ -1268,6 +1292,7 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, onAssetReady: () => void
                 gl.deleteProgram(progHeight);
                 gl.deleteProgram(progCond);
                 gl.deleteProgram(progDisplay);
+                gl.getExtension('WEBGL_lose_context')?.loseContext();
             }
         },
     };
@@ -1435,9 +1460,14 @@ export const frostedHandEffect: FXPlugin = {
             `mix-blend-mode:${blendMode};`,
         ].join('');
 
-        const canvas = document.createElement('canvas');
-        canvas.className = 'fx-frosted-hand-canvas';
-        canvas.style.cssText = 'display:block;width:100%;height:100%;pointer-events:none;user-select:none;';
+        const createStageCanvas = (): HTMLCanvasElement => {
+            const c = document.createElement('canvas');
+            c.className = 'fx-frosted-hand-canvas';
+            c.style.cssText = 'display:block;width:100%;height:100%;pointer-events:none;user-select:none;';
+            return c;
+        };
+
+        let canvas = createStageCanvas();
         stageEl.appendChild(canvas);
 
         if (frostedOverlay) {
@@ -1445,6 +1475,7 @@ export const frostedHandEffect: FXPlugin = {
         }
         el.appendChild(stageEl);
 
+        let isDestroyed = false;
         let isDirty = true;
         let isPaused = false;
         let wake: (() => void) | null = null;
@@ -1453,8 +1484,62 @@ export const frostedHandEffect: FXPlugin = {
             if (!isPaused) wake?.();
         };
 
-        const renderer =
-            createWebGLRenderer(canvas, wakeLoop) ?? createCanvas2DFallback(canvas);
+        let renderer: WebGLFrostedRenderer | null = null;
+        let rendererKind: 'webgl2' | 'canvas2d' = 'canvas2d';
+        let contextLease: ExternalWebGLContextLease | null = null;
+        let onFallbackRepaint: (() => void) | null = null;
+
+        let boxWidth = 320;
+        let boxHeight = 320;
+        let boxLeft = 0;
+        let boxTop = 0;
+        let rectDirty = true;
+
+        const fallbackTo2D = (isLiveSwitch: boolean): void => {
+            if (isDestroyed) return;
+            if (contextLease) {
+                const lease = contextLease;
+                contextLease = null;
+                releaseExternalWebGLContext(lease);
+            }
+            if (rendererKind === 'canvas2d' && renderer) return;
+
+            const prevRenderer = renderer;
+            renderer = null;
+            prevRenderer?.destroy();
+
+            if (isLiveSwitch) {
+                // HTMLCanvasElement cannot switch from WebGL2 to 2D in place:
+                // replace with a fresh canvas and update the live `canvas` reference used by resize/cleanup.
+                const freshCanvas = createStageCanvas();
+                if (canvas.parentNode) {
+                    canvas.replaceWith(freshCanvas);
+                } else {
+                    stageEl.appendChild(freshCanvas);
+                }
+                canvas = freshCanvas;
+            }
+
+            renderer = createCanvas2DFallback(canvas);
+            rendererKind = 'canvas2d';
+            renderer?.resize(boxWidth, boxHeight);
+            if (isLiveSwitch) {
+                onFallbackRepaint?.();
+            }
+        };
+
+        contextLease = acquireExternalWebGLContext('frosted-hand', () => fallbackTo2D(true));
+        if (contextLease) {
+            const glRenderer = createWebGLRenderer(canvas, wakeLoop, () => fallbackTo2D(true));
+            if (glRenderer) {
+                renderer = glRenderer;
+                rendererKind = 'webgl2';
+            } else {
+                fallbackTo2D(true);
+            }
+        } else {
+            fallbackTo2D(false);
+        }
 
         if (depthMapSrc) {
             renderer?.loadPrimaryImage(depthMapSrc, true);
@@ -1476,12 +1561,6 @@ export const frostedHandEffect: FXPlugin = {
             stageEl.style.opacity = '1';
             el.setAttribute('data-fx-ready', 'true');
         }
-
-        let boxWidth = 320;
-        let boxHeight = 320;
-        let boxLeft = 0;
-        let boxTop = 0;
-        let rectDirty = true;
 
         const measureBox = () => {
             if (pageMode) {
@@ -1622,6 +1701,7 @@ export const frostedHandEffect: FXPlugin = {
         const publishTelemetry = (forceNow = 0, hertzNow = 0) => {
             const renderY = clamp(curY + strokeY, -size * 0.22, boxHeight + size * 0.22);
             (el as unknown as Record<string, unknown>).__fluxFrostedHand = {
+                rendererKind,
                 angleDeg: Number(curAngleDeg.toFixed(2)),
                 press: Number(press.toFixed(3)),
                 force: Number(forceNow.toFixed(3)),
@@ -1785,6 +1865,9 @@ export const frostedHandEffect: FXPlugin = {
             publishTelemetry(rawForce, hertz);
         };
 
+        onFallbackRepaint = () => {
+            renderFrame(0.016, true);
+        };
         renderFrame(0.016, true);
 
         const updatePointerTarget = (clientX: number, clientY: number) => {
@@ -2711,6 +2794,8 @@ export const frostedHandEffect: FXPlugin = {
             },
 
             destroy() {
+                isDestroyed = true;
+                onFallbackRepaint = null;
                 if (mountRevealRaf) {
                     cancelAnimationFrame(mountRevealRaf);
                     mountRevealRaf = 0;
@@ -2739,6 +2824,12 @@ export const frostedHandEffect: FXPlugin = {
                 el.removeEventListener('wheel', onWheel);
                 window.removeEventListener('resize', onWindowResize);
                 renderer?.destroy();
+                renderer = null;
+                if (contextLease) {
+                    const lease = contextLease;
+                    contextLease = null;
+                    releaseExternalWebGLContext(lease);
+                }
                 stageEl.remove();
                 sheenEl.remove();
                 el.removeAttribute('data-fx-ready');

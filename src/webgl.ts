@@ -11,6 +11,16 @@ import { fractureSurfaceRevealEffect } from './effects/webgl/fractureSurfaceReve
 import { faceReactEffect } from './effects/webgl/faceReact';
 import { starfieldWarpEffect } from './effects/webgl/patterns';
 import { WebGLQuad } from './core/webGLQuad';
+import {
+    createSharedShader,
+    mountShader,
+    SharedWebGLStage,
+    sharedWebGLStage,
+    type SharedShaderSlot,
+    type SharedSlotOptions,
+    type SharedStageOptions,
+    type SharedStageStats,
+} from './core/SharedWebGLStage';
 import { createWebGLEffect } from './effects/webgl/factory';
 import type { WebGLEffectConfig } from './effects/webgl/factory';
 
@@ -26,9 +36,19 @@ export {
     faceReactEffect,
     starfieldWarpEffect,
     WebGLQuad,
+    SharedWebGLStage,
+    sharedWebGLStage,
+    mountShader,
+    createSharedShader,
     createWebGLEffect,
 };
-export type { WebGLEffectConfig };
+export type {
+    WebGLEffectConfig,
+    SharedStageOptions,
+    SharedSlotOptions,
+    SharedShaderSlot,
+    SharedStageStats,
+};
 
 export const webglEffects: readonly FXPlugin[] = [
     auroraEffect,
