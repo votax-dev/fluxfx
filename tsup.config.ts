@@ -50,6 +50,16 @@ export default defineConfig([
     },
     {
         entry: {
+            video: 'src/video.ts',
+        },
+        format: ['esm', 'cjs'],
+        dts: true,
+        splitting: false,
+        treeshake: true,
+        minify: true,
+    },
+    {
+        entry: {
             'tilt-3d': 'src/subpaths/effects/tilt-3d.ts',
             pendulum: 'src/subpaths/effects/pendulum.ts',
             magnetic: 'src/subpaths/effects/magnetic.ts',

@@ -2,6 +2,7 @@ import { DEFAULT_VERTEX_SHADER } from '../../core/ShaderCache';
 import { isVideoUrl } from '../../core/lcp';
 import { discoverElementTextureHints } from '../../core/textureHints';
 import { WebGLQuad, type WebGLQuadOptions } from '../../core/webGLQuad';
+import { createCoverageGrid } from './coverageGrid';
 import { resolveEffectColors, resolveBgUniforms } from './factory';
 import { GLSL_NOISE, optBool, optNum, optStr } from './helpers';
 import type { FXOptions, FXPlugin, MediaTextureSource, UniformValue } from '../../core/types';
@@ -61,6 +62,7 @@ uniform float uHasPaperColor;
 uniform vec3 uShadowColor;
 uniform float uHasShadowColor;
 uniform float uVideoLayout;
+uniform float uAtlasGutterPx;
 uniform float uLumaReveal;
 uniform float uEdgeRefraction;
 `;
@@ -239,22 +241,37 @@ vec2 computeFitUv(vec2 uv, vec2 res, vec2 texSize, float fitMode, vec2 align) {
 vec4 samplePackedLayerGrad(
   sampler2D tex,
   vec2 uv,
+  vec2 texSize,
   vec2 ddx,
   vec2 ddy,
   float layoutMode,
+  float gutterPx,
   bool isLayerB
 ) {
   vec2 f = clamp(vec2(uv.x, 1.0 - uv.y), 0.0, 1.0);
   vec2 gx = vec2(ddx.x, -ddx.y);
   vec2 gy = vec2(ddy.x, -ddy.y);
+  vec2 safeSize = max(texSize, vec2(1.0));
   if (layoutMode > 0.5 && layoutMode < 1.5) {
-    f.x = f.x * 0.5 + (isLayerB ? 0.5 : 0.0);
-    gx.x *= 0.5;
-    gy.x *= 0.5;
+    float hx = 0.5 / safeSize.x;
+    float gNorm = clamp(gutterPx / safeSize.x, 0.0, 0.25);
+    float halfW = max(0.01, 0.5 - gNorm * 0.5);
+    float lo = isLayerB ? (0.5 + gNorm * 0.5 + hx) : hx;
+    float hi = isLayerB ? (1.0 - hx) : max(lo, halfW - hx);
+    float span = max(0.001, hi - lo);
+    f.x = mix(lo, hi, f.x);
+    gx.x *= span;
+    gy.x *= span;
   } else if (layoutMode >= 1.5) {
-    f.y = f.y * 0.5 + (isLayerB ? 0.5 : 0.0);
-    gx.y *= 0.5;
-    gy.y *= 0.5;
+    float hy = 0.5 / safeSize.y;
+    float gNorm = clamp(gutterPx / safeSize.y, 0.0, 0.25);
+    float halfH = max(0.01, 0.5 - gNorm * 0.5);
+    float lo = isLayerB ? (0.5 + gNorm * 0.5 + hy) : hy;
+    float hi = isLayerB ? (1.0 - hy) : max(lo, halfH - hy);
+    float span = max(0.001, hi - lo);
+    f.y = mix(lo, hi, f.y);
+    gx.y *= span;
+    gy.y *= span;
   }
   return textureGrad(tex, f, gx, gy);
 }
@@ -269,10 +286,10 @@ void main() {
   vec2 effBaseSize = max(uBaseTexSize, vec2(1.0));
   vec2 effRevealSize = max(uRevealTexSize, vec2(1.0));
   if (uVideoLayout > 0.5 && uVideoLayout < 1.5) {
-    effBaseSize = vec2(effBaseSize.x * 0.5, effBaseSize.y);
+    effBaseSize = vec2(max(1.0, (effBaseSize.x - uAtlasGutterPx) * 0.5), effBaseSize.y);
     effRevealSize = effBaseSize;
   } else if (uVideoLayout >= 1.5) {
-    effBaseSize = vec2(effBaseSize.x, effBaseSize.y * 0.5);
+    effBaseSize = vec2(effBaseSize.x, max(1.0, (effBaseSize.y - uAtlasGutterPx) * 0.5));
     effRevealSize = effBaseSize;
   } else if (uLumaReveal > 0.5 && uRevealTexReady < 0.5) {
     effRevealSize = effBaseSize;
@@ -309,9 +326,11 @@ void main() {
   vec4 baseCol = samplePackedLayerGrad(
     uBaseTex,
     baseUv + vec2(parallax.x, -parallax.y),
+    uBaseTexSize,
     dBaseDx,
     dBaseDy,
     uVideoLayout,
+    uAtlasGutterPx,
     false
   );
   vec3 baseColor = baseCol.rgb;
@@ -354,11 +373,11 @@ void main() {
     vec2 revUvFast = revUvBase + vec2(parallax.x, -parallax.y);
     vec4 revFast;
     if (uVideoLayout > 0.5) {
-      revFast = samplePackedLayerGrad(uBaseTex, revUvFast, dBaseDx, dBaseDy, uVideoLayout, true);
+      revFast = samplePackedLayerGrad(uBaseTex, revUvFast, uBaseTexSize, dBaseDx, dBaseDy, uVideoLayout, uAtlasGutterPx, true);
     } else if (uRevealTexReady > 0.5) {
-      revFast = samplePackedLayerGrad(uRevealTex, revUvFast, dRevDx, dRevDy, 0.0, false);
+      revFast = samplePackedLayerGrad(uRevealTex, revUvFast, uRevealTexSize, dRevDx, dRevDy, 0.0, 0.0, false);
     } else {
-      revFast = samplePackedLayerGrad(uBaseTex, revUvFast, dBaseDx, dBaseDy, 0.0, false);
+      revFast = samplePackedLayerGrad(uBaseTex, revUvFast, uBaseTexSize, dBaseDx, dBaseDy, 0.0, 0.0, false);
     }
     if (uHasBgColor > 0.5 && uTransparentBg < 0.5) {
       fragColor = vec4(mix(uBgColor, revFast.rgb, revFast.a), 1.0);
@@ -404,11 +423,11 @@ void main() {
 
   vec4 revCol;
   if (uVideoLayout > 0.5) {
-    revCol = samplePackedLayerGrad(uBaseTex, revUv, dBaseDx, dBaseDy, uVideoLayout, true);
+    revCol = samplePackedLayerGrad(uBaseTex, revUv, uBaseTexSize, dBaseDx, dBaseDy, uVideoLayout, uAtlasGutterPx, true);
   } else if (uRevealTexReady > 0.5) {
-    revCol = samplePackedLayerGrad(uRevealTex, revUv, dRevDx, dRevDy, 0.0, false);
+    revCol = samplePackedLayerGrad(uRevealTex, revUv, uRevealTexSize, dRevDx, dRevDy, 0.0, 0.0, false);
   } else if (uLumaReveal > 0.5) {
-    revCol = samplePackedLayerGrad(uBaseTex, revUv, dBaseDx, dBaseDy, 0.0, false);
+    revCol = samplePackedLayerGrad(uBaseTex, revUv, uBaseTexSize, dBaseDx, dBaseDy, 0.0, 0.0, false);
   } else {
     revCol = baseCol;
   }
@@ -575,6 +594,7 @@ function resolveUniforms(options: FXOptions, hasVideoLayer: boolean): Record<str
     uFit: resolveFitValue(options.fit),
     uPosition: resolvePositionVec(options.position),
     uVideoLayout: resolveVideoLayoutNum(options.videoLayout),
+    uAtlasGutterPx: Math.max(0, optNum(options, 'atlasGutter', 0)),
     uLumaReveal: optBool(options, 'lumaReveal', false) ? 1.0 : 0.0,
     uEdgeRefraction: Math.max(0, Math.min(0.08, optNum(options, 'edgeRefraction', defaultRefraction))),
   };
@@ -658,12 +678,17 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
     }
 
     const initialTearVal = Math.max(0, Math.min(1, optNum(options, 'initialTear', 0)));
-    let estimatedCoverage = initialTearVal > 0.01 ? Math.min(0.35, initialTearVal * 0.28) : 0;
+    const coverageGrid = createCoverageGrid();
+    if (initialTearVal > 0.01) {
+      coverageGrid.stampCircle(0.74, 0.36, initialTearVal * 0.24 + 0.06, (el.clientWidth || 16) / Math.max(el.clientHeight || 9, 1), 1.0);
+    }
     let isPointerTearing = false;
+    let prevTearUv: [number, number] | null = null;
+    let cachedTearRect: DOMRect | null = null;
     let lastTearAt = 0;
 
     const quad = new WebGLQuad(el, {
-      ...buildQuadOptions(options, el, hints.fallbackImgs, [true, estimatedCoverage > 0.001]),
+      ...buildQuadOptions(options, el, hints.fallbackImgs, coverageGrid.getVisibility(false)),
       vertexShader: DEFAULT_VERTEX_SHADER,
     });
     el.classList.add('fxp-gl-active');
@@ -703,12 +728,25 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
     };
 
     const syncCoverageGate = () => {
-      const c = isRevealedAll ? 1.0 : estimatedCoverage;
-      quad.setLayerVisibility(c < 0.995, c > 0.001);
+      const [layerA, layerB] = isRevealedAll
+        ? [false, true]
+        : coverageGrid.getVisibility(isPointerTearing);
+      quad.setLayerVisibility(layerA, layerB);
     };
 
-    const bumpTearCoverage = (amount: number) => {
-      estimatedCoverage = Math.min(0.98, Math.max(estimatedCoverage, 0.05) + amount);
+    const stampTearAtClient = (clientX: number, clientY: number, isMove: boolean) => {
+      const rect = cachedTearRect || el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const ny = Math.max(0, Math.min(1, 1 - (clientY - rect.top) / rect.height));
+      const aspect = rect.width / Math.max(rect.height, 1);
+      const rad = Math.max(0.07, optNum(currentOptions, 'radius', optNum(currentOptions, 'tearRadius', 0.18)));
+      if (isMove && prevTearUv) {
+        coverageGrid.stampSegment(prevTearUv[0], prevTearUv[1], nx, ny, rad, aspect, 1.0);
+      } else {
+        coverageGrid.stampCircle(nx, ny, rad, aspect, 1.0);
+      }
+      prevTearUv = [nx, ny];
       lastTearAt = performance.now();
       syncCoverageGate();
       quad.setPhysicsActive(true);
@@ -743,7 +781,7 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
         if (!isPointerTearing && !resetPending && !revealPending && !seedPeekPending) {
           const persistent = optBool(currentOptions, 'persistent', false);
           const healRate = persistent ? 0.0 : optNum(currentOptions, 'heal', 0.45);
-          const healingActive = healRate > 0.001 && estimatedCoverage > 0.001;
+          const healingActive = healRate > 0.001 && coverageGrid.getCounts().nonZero > 0;
           if (!healingActive) {
             quad.setPhysicsActive(false);
           }
@@ -754,7 +792,11 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
       quad.clearFeedback(false);
       const peek = Math.max(0, Math.min(1, optNum(currentOptions, 'initialTear', 0)));
       seedPeekPending = peek > 0.01;
-      estimatedCoverage = peek > 0.01 ? Math.min(0.35, peek * 0.28) : 0;
+      coverageGrid.clear();
+      prevTearUv = null;
+      if (peek > 0.01) {
+        coverageGrid.stampCircle(0.74, 0.36, peek * 0.24 + 0.06, (el.clientWidth || 16) / Math.max(el.clientHeight || 9, 1), 1.0);
+      }
       el.removeAttribute('data-fx-torn');
       syncCoverageGate();
       syncButtons();
@@ -771,7 +813,7 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
       isRevealedAll = true;
       resetPending = false;
       revealPending = true;
-      estimatedCoverage = 1.0;
+      coverageGrid.fillAll();
       el.setAttribute('data-fx-torn', 'true');
       syncCoverageGate();
       syncButtons();
@@ -835,10 +877,11 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
       if (now < resetSuppressUntil) return;
 
       isPointerTearing = true;
+      cachedTearRect = el.getBoundingClientRect();
       if (!el.hasAttribute('data-fx-torn')) {
         el.setAttribute('data-fx-torn', 'true');
       }
-      bumpTearCoverage(0.16);
+      stampTearAtClient(e.clientX, e.clientY, false);
     };
     const onPointerMove = (e: PointerEvent) => {
       updateSuppress(e.target);
@@ -849,19 +892,24 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
         if (!el.hasAttribute('data-fx-torn')) {
           el.setAttribute('data-fx-torn', 'true');
         }
-        const rad = Math.max(0.07, optNum(currentOptions, 'radius', optNum(currentOptions, 'tearRadius', 0.18)));
-        bumpTearCoverage(rad * 0.25);
+        stampTearAtClient(e.clientX, e.clientY, true);
       }
     };
     const onPointerUp = () => {
       isPointerTearing = false;
+      prevTearUv = null;
+      cachedTearRect = null;
+      syncCoverageGate();
     };
     const onPointerLeave = () => {
       isPointerTearing = false;
+      prevTearUv = null;
+      cachedTearRect = null;
       if (suppressStamp) {
         suppressStamp = false;
         syncSuppressUniform();
       }
+      syncCoverageGate();
     };
 
     el.addEventListener('dblclick', onDblClick);
@@ -921,13 +969,11 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
         const dt = Math.min(Math.max(delta, 0.001), 0.05);
         const persistent = optBool(currentOptions, 'persistent', false);
         const healRate = persistent ? 0.0 : optNum(currentOptions, 'heal', 0.45);
-        if (healRate > 0.001 && !isRevealedAll && estimatedCoverage > 0) {
-          estimatedCoverage *= Math.exp(-dt * healRate * 0.65);
-          if (estimatedCoverage < 0.004 && now - lastTearAt > 400) {
-            estimatedCoverage = 0;
-          }
+        let gridHasActive = coverageGrid.getCounts().nonZero > 0;
+        if (healRate > 0.001 && !isRevealedAll && gridHasActive) {
+          gridHasActive = coverageGrid.decay(dt, healRate * 0.65);
         }
-        const healingActive = healRate > 0.001 && estimatedCoverage > 0.001;
+        const healingActive = healRate > 0.001 && gridHasActive;
         const tearRecent = now - lastTearAt < 400;
         const cooldownActive = now < resetSuppressUntil;
         quad.setPhysicsActive(isPointerTearing || healingActive || tearRecent || cooldownActive);
@@ -945,7 +991,7 @@ export const fractureSurfaceRevealEffect: FXPlugin = {
         });
         if (nextPeek !== prevPeek && nextPeek > 0.01) {
           seedPeekPending = true;
-          estimatedCoverage = Math.max(estimatedCoverage, Math.min(0.35, nextPeek * 0.28));
+          coverageGrid.stampCircle(0.74, 0.36, nextPeek * 0.24 + 0.06, (el.clientWidth || 16) / Math.max(el.clientHeight || 9, 1), 1.0);
           syncCoverageGate();
           wakeFn?.();
         }

@@ -20,7 +20,8 @@ import { frostedHandEffect } from './effects/dom/frostedHand';
 import { fractureSurfaceRevealEffect } from './effects/webgl/fractureSurfaceReveal';
 import { faceReactEffect } from './effects/webgl/faceReact';
 import { compileScene, mountScene } from './core/scene';
-import { fx } from './core/fx';
+import { fx as coreFx } from './core/fx';
+import { createVideoTarget, videoTarget } from './video/videoTarget';
 import {
     extractTexturePreloads,
     injectPreloadLinks,
@@ -52,8 +53,15 @@ patternEffects.forEach((fx) => engine.register(fx));
 engine.register(fractureSurfaceRevealEffect);
 engine.register(faceReactEffect);
 
+export const fx = {
+    ...coreFx,
+    video: createVideoTarget,
+} as const;
+
+export type FluxFxApi = typeof fx;
+
 export const FluxFX: FluxEngine = engine;
-export { FluxEngine, fx };
+export { FluxEngine, createVideoTarget, videoTarget };
 export { compileScene, mountScene };
 export {
     extractTexturePreloads,
@@ -73,7 +81,6 @@ export type {
     EaseFn,
     EaseInput,
     EaseName,
-    FluxFxApi,
     FluxSignal,
     FXBindingHandle,
     FXTargetBinding,
@@ -103,6 +110,15 @@ export type {
     TweenVars,
     UniformSetterLike,
 } from './core/fx';
+export type {
+    VideoRenderMode,
+    VideoScrubTier,
+    VideoSourceLadder,
+    VideoTargetBinding,
+    VideoTargetInput,
+    VideoTargetOptions,
+    VideoTargetStats,
+} from './video/videoTarget';
 export { WebGLQuad } from './core/webGLQuad';
 export { createWebGLEffect } from './effects/webgl/factory';
 export type { WebGLEffectConfig } from './effects/webgl/factory';

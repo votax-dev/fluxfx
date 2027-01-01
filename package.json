@@ -69,6 +69,11 @@
             "import": "./dist/webgl.js",
             "require": "./dist/webgl.cjs"
         },
+        "./video": {
+            "types": "./dist/video.d.ts",
+            "import": "./dist/video.js",
+            "require": "./dist/video.cjs"
+        },
         "./effects/*": {
             "types": "./dist/effects/*.d.ts",
             "import": "./dist/effects/*.js",

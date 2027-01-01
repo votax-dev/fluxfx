@@ -54,6 +54,7 @@ export interface FXVideoStats {
     playingSlots: number;
     pllErrorMs: number;
     pllRate: number;
+    uploadPath?: 'subimage' | 'teximage' | 'pending';
 }
 
 export type MotionScrubTrigger = 'cursor' | 'scroll' | 'both' | 'drag';

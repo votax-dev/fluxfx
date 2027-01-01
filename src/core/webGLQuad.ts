@@ -37,6 +37,7 @@ interface VideoSlot {
     tex: WebGLTexture | null;
     allocatedW: number;
     allocatedH: number;
+    allocatedMutable: boolean;
     dirty: boolean;
     hasUploadedFirstFrame: boolean;
     lastMediaTime: number;
@@ -140,6 +141,7 @@ function damp(lambda: number, dt: number): number {
 export class WebGLQuad {
     private static _activeContexts = 0;
     private static _maxContexts = resolveDefaultMaxContexts();
+    private static probedVideoUploadPath: 'subimage' | 'teximage' | null = null;
     private static instances = new Set<WebGLQuad>();
     private static recycledMainContexts: Array<{
         canvas: HTMLCanvasElement;
@@ -830,14 +832,16 @@ export class WebGLQuad {
         const isRetina = deviceDpr >= 1.5;
 
         let baseMax = this.options.maxDpr ?? Math.min(deviceDpr, cap.max);
-        // Nyquist mobile DPR cap: prevents shading 3x pixels over 720p video on phones (<= 768px)
+        // Pixel-budget video canvas scaling: caps fragment fill-rate on tall mobile/desktop video cover layouts
         const hasVideo =
             this.videoSlots.size > 0 || this.hasAnyVideoSourceInMap(this.options.textures);
-        if (hasVideo && typeof window !== 'undefined' && (window.innerWidth || 1024) <= 768) {
-            baseMax = Math.min(baseMax, 1.5);
+        if (hasVideo) {
+            const cssArea = Math.max(1, this.width * this.height);
+            const pixelBudgetDpr = Math.sqrt(1_200_000 / cssArea);
+            baseMax = Math.max(0.25, Math.min(baseMax, 1.5, pixelBudgetDpr));
         }
         const defaultMin = isRetina ? cap.retinaMin : cap.min;
-        const baseMin = this.options.minDpr ?? Math.min(defaultMin, baseMax);
+        const baseMin = Math.min(this.options.minDpr ?? defaultMin, baseMax);
 
         if (this.protectionTier === 1) {
             const maxDpr = Math.max(0.65, Number((baseMax * 0.75).toFixed(2)));
@@ -2063,6 +2067,7 @@ export class WebGLQuad {
             slot.tex = null;
             slot.allocatedW = 0;
             slot.allocatedH = 0;
+            slot.allocatedMutable = false;
             slot.dirty = true;
         });
         this.vao = null;
@@ -2834,6 +2839,10 @@ export class WebGLQuad {
                 this.height = nextH;
                 this.boostInteraction(600);
 
+                if (this.videoSlots.size > 0 || this.hasAnyVideoSourceInMap(this.options.textures)) {
+                    this.syncDprBounds();
+                }
+
                 if (this.trackScroll) {
                     this.handleScroll();
                 }
@@ -2986,6 +2995,7 @@ export class WebGLQuad {
             playingSlots,
             pllErrorMs: this.lastPllErrorMs,
             pllRate: this.lastPllRate,
+            uploadPath: WebGLQuad.probedVideoUploadPath ?? 'pending',
         };
     }
 
@@ -3210,6 +3220,7 @@ export class WebGLQuad {
             slot.tex = null;
             slot.allocatedW = 0;
             slot.allocatedH = 0;
+            slot.allocatedMutable = false;
             slot.dirty = true;
         });
     }
@@ -3484,10 +3495,80 @@ export class WebGLQuad {
     }
 
     /**
+     * One-time per-session GPU-synchronized video upload probe:
+     * Compares immutable (texStorage2D + texSubImage2D) vs mutable (texImage2D)
+     * with a 1x1 scissor draw + gl.finish() per candidate burst so the cached winner
+     * reflects actual GPU upload completion rather than CPU command-enqueue time.
+     */
+    private probeVideoUploadPathOnce(
+        gl: WebGL2RenderingContext,
+        video: HTMLVideoElement,
+        w: number,
+        h: number
+    ): 'subimage' | 'teximage' {
+        if (WebGLQuad.probedVideoUploadPath) return WebGLQuad.probedVideoUploadPath;
+        const ITERS = 4;
+        const canDraw = Boolean(this.programEntry && this.vao);
+        const prevScissorEnabled = gl.isEnabled(gl.SCISSOR_TEST);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+
+        const runBurst = (mutable: boolean): number => {
+            const tex = gl.createTexture();
+            if (!tex) return Number.POSITIVE_INFINITY;
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            if (!mutable) {
+                gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+            }
+            if (canDraw) {
+                gl.enable(gl.SCISSOR_TEST);
+                gl.scissor(0, 0, 1, 1);
+                gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                gl.useProgram(this.programEntry!.program);
+                gl.bindVertexArray(this.vao);
+            }
+            const t0 = nowMs();
+            for (let i = 0; i < ITERS; i++) {
+                if (mutable) {
+                    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+                } else {
+                    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, video);
+                }
+                if (canDraw) gl.drawArrays(gl.TRIANGLES, 0, 3);
+            }
+            gl.finish();
+            const elapsed = nowMs() - t0;
+            gl.bindTexture(gl.TEXTURE_2D, null);
+            gl.deleteTexture(tex);
+            return elapsed;
+        };
+
+        let chosen: 'subimage' | 'teximage' = 'subimage';
+        try {
+            const subMs = runBurst(false);
+            const imgMs = runBurst(true);
+            chosen = imgMs < subMs * 0.95 ? 'teximage' : 'subimage';
+        } catch {
+            chosen = 'subimage';
+        } finally {
+            if (!prevScissorEnabled) gl.disable(gl.SCISSOR_TEST);
+            gl.bindVertexArray(null);
+            gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+        }
+
+        WebGLQuad.probedVideoUploadPath = chosen;
+        return chosen;
+    }
+
+    /**
      * Zero-Copy GPU Video Upload:
      * - Keeps UNPACK_FLIP_Y_WEBGL = false and UNPACK_PREMULTIPLY_ALPHA_WEBGL = false (preserves hardware fast path)
-     * - Allocates immutable storage once via gl.texStorage2D(TEXTURE_2D, 1, RGBA8, w, h)
-     * - Streams decoded frames strictly via gl.texSubImage2D
+     * - Uses one-time GPU-synchronized upload probe to pick texStorage2D+texSubImage2D vs texImage2D
      */
     private uploadVideoSlotFrame(slot: VideoSlot, forceEvenIfHidden = false): boolean {
         if (this.isDestroyed || !this.gl || this.isContextLost) return false;
@@ -3500,6 +3581,9 @@ export class WebGLQuad {
         if (w <= 0 || h <= 0) return false;
 
         const gl = this.gl;
+        const path = this.probeVideoUploadPathOnce(gl, video, w, h);
+        const wantMutable = path === 'teximage';
+
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
 
@@ -3507,7 +3591,12 @@ export class WebGLQuad {
         const readyUniform = `${slot.name}Ready`;
         const isVideoUniform = `${slot.name}IsVideo`;
 
-        if (!slot.tex || slot.allocatedW !== w || slot.allocatedH !== h) {
+        if (
+            !slot.tex ||
+            slot.allocatedW !== w ||
+            slot.allocatedH !== h ||
+            slot.allocatedMutable !== wantMutable
+        ) {
             const prev = this.mainTextures.get(slot.name);
             if (prev) {
                 gl.deleteTexture(prev.tex);
@@ -3522,10 +3611,13 @@ export class WebGLQuad {
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-            gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+            if (!wantMutable) {
+                gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+            }
             slot.tex = tex;
             slot.allocatedW = w;
             slot.allocatedH = h;
+            slot.allocatedMutable = wantMutable;
             this.mainTextures.set(slot.name, { unit: slot.unit, tex });
             this.customUniforms.set(sizeUniform, [w, h]);
         } else {
@@ -3533,7 +3625,11 @@ export class WebGLQuad {
             gl.bindTexture(gl.TEXTURE_2D, slot.tex);
         }
 
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, video);
+        if (wantMutable) {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+        } else {
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, video);
+        }
         gl.bindTexture(gl.TEXTURE_2D, null);
 
         slot.dirty = false;
@@ -3709,6 +3805,7 @@ export class WebGLQuad {
             tex: null,
             allocatedW: 0,
             allocatedH: 0,
+            allocatedMutable: false,
             dirty: false,
             hasUploadedFirstFrame: false,
             lastMediaTime: -1,
@@ -3748,6 +3845,19 @@ export class WebGLQuad {
             this.wakeCallback?.();
         };
 
+        const onSeeked = () => {
+            if (this.isDestroyed || this.textureLoadTokens.get(name) !== token) return;
+            slot.lastMediaTime = video.currentTime;
+            slot.dirty = true;
+            if (slot.layerVisible && video.readyState >= 2) {
+                if (this.isReducedMotion && !this.isPaused && !this.isHiddenByViewport) {
+                    if (this.uploadVideoSlotFrame(slot, false)) this.drawMainThreadFrame();
+                } else {
+                    this.wakeCallback?.();
+                }
+            }
+        };
+
         const onError = () => {
             if (this.isDestroyed || this.textureLoadTokens.get(name) !== token) return;
             console.warn(`[FluxFX] Failed to load video texture "${name}" from: ${key}`);
@@ -3757,6 +3867,7 @@ export class WebGLQuad {
         video.addEventListener('loadeddata', onMetadataOrFrame);
         video.addEventListener('canplay', onMetadataOrFrame);
         video.addEventListener('play', onPlay);
+        video.addEventListener('seeked', onSeeked);
         video.addEventListener('error', onError);
 
         slot.cleanupListeners = () => {
@@ -3764,6 +3875,7 @@ export class WebGLQuad {
             video.removeEventListener('loadeddata', onMetadataOrFrame);
             video.removeEventListener('canplay', onMetadataOrFrame);
             video.removeEventListener('play', onPlay);
+            video.removeEventListener('seeked', onSeeked);
             video.removeEventListener('error', onError);
         };
 
@@ -3790,6 +3902,7 @@ export class WebGLQuad {
             slot.tex = null;
             slot.allocatedW = 0;
             slot.allocatedH = 0;
+            slot.allocatedMutable = false;
             slot.dirty = true;
             this.uploadVideoSlotFrame(slot, true);
         });
