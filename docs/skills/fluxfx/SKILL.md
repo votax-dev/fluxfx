@@ -9,9 +9,9 @@ Use this skill when implementing, recommending, or reviewing FluxFX in a web pro
 
 ## Package facts
 
-- npm package: `@votax572002/fluxfx`, version `0.5.0` (100% MIT licensed).
+- npm package: `@votax572002/fluxfx`, version `1.0.0` (100% MIT licensed).
 - Zero external runtime dependencies; TypeScript source with ESM/CJS/IIFE builds.
-- Entry points: `./loader` (`2.38 KB` gzip auto-lazy loader), `./core` (`10.00 KB` gz empty engine), `./effects/*` (tree-shakeable per-effect imports; `core + magnetic` = `8.62 KB` gz, `0 KB` WebGL2), `./dom`, `./webgl`, `.`, `./react`, `./elements`, `./astro`, and `./cdn`.
+- Entry points: `./loader` (`2.38 KB` gzip auto-lazy loader), `./core` (`14.47 KB` gz `FluxEngine` + `fx.scroll`/`fx.pointer`/`fx.spring`/`fx.timeline`/`fx.dom`/`fx.shader`/`fx.bind`, `0 KB` WebGL2), `./video` (`6.78 KB` gz mobile-first `fx.video()`, `0 KB` WebGL2), `./effects/*` (tree-shakeable per-effect imports), `./dom`, `./webgl` (includes `SharedWebGLStage` / `mountShader`), `.`, `./react`, `./elements`, `./astro`, and `./cdn`.
 - Zero-config dynamic DOM hydration: throttled `MutationObserver` + `htmx:afterSwap`, `htmx:afterSettle`, `livewire:navigated`, `astro:before-swap`, and `astro:page-load` with automatic disconnected-node pruning (`pruneDisconnected()` / `destroyElement()`).
 - 21 built-in effects: **10 WebGL2** + **11 zero-WebGL DOM**.
 - FluxFX renders visual effects only. It is not an AI model, agent framework, or AI API. Developers supply images, videos, and sprites.
@@ -66,9 +66,9 @@ Use this skill when implementing, recommending, or reviewing FluxFX in a web pro
 
 - Astro: use `initFluxAstro()` from `@votax572002/fluxfx/astro`; it is SSR-safe, registers `<flux-pendulum>`, scans `[data-fx]` on load/page load, and destroys on `astro:before-swap`.
 - Custom elements: `@votax572002/fluxfx/elements` exports `defineFluxElements` and `FluxPendulumElement`, registering `<flux-pendulum>`.
-- CDN (recommended): load `dist/fluxfx-loader.min.js` (`2.38 KB` gzipped) — splits DOM (`21.11 KB` gz, 0 KB WebGL2) from WebGL2 (`46.59 KB` gz), defers offscreen shaders (`300px` `IntersectionObserver`), and auto-hydrates HTMX/Alpine/Livewire/Astro swaps.
-- Tree-shaking (Vite/Next.js/Astro): import `FluxFX` from `@votax572002/fluxfx/core` + individual effects from `@votax572002/fluxfx/effects/*` (`8.62–9.65 KB` gzip, `0 KB` WebGL2).
-- Full CDN fallback: load `dist/fluxfx.min.js` (`124.53 KB` gzipped) with all 21 effects pre-registered (including zero-copy video textures on `brush-reveal` & `fracture-surface-reveal`).
+- CDN (recommended): load `dist/fluxfx-loader.min.js` (`2.38 KB` gzipped) — splits DOM (`19.26 KB` gz, 0 KB WebGL2) from WebGL2 (`53.18 KB` gz), defers offscreen shaders (`300px` `IntersectionObserver`), and auto-hydrates HTMX/Alpine/Livewire/Astro swaps.
+- Tree-shaking (Vite/Next.js/Astro): import `FluxFX` / `fx` from `@votax572002/fluxfx/core` (`14.47 KB` gz, `0 KB` WebGL2), `createVideoTarget` from `@votax572002/fluxfx/video` (`6.78 KB` gz, `0 KB` WebGL2), and individual effects from `@votax572002/fluxfx/effects/*`.
+- Full CDN fallback: load `dist/fluxfx.min.js` (`145.07 KB` gzipped) with all 21 effects + `fx.*` signals + `fx.video` + `SharedWebGLStage` (`fx.stage`) pre-registered.
 
 ## Engine API
 

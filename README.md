@@ -32,7 +32,11 @@
   - **WebGL2 Shaders (10):** `aurora`, `liquid-metal`, `fluid`, `ink`, `aetheria`, `prism-3d`, `brush-reveal`, `fracture-surface-reveal`, `face-react`, `starfield-warp`
   - **Zero-WebGL DOM Motion Primitives (11):** `pendulum`, `tilt-3d`, `magnetic`, `depth-carousel`, `motion-scrub`, `card-stack`, `card-reveal`, `typewriter`, `count-up`, `flip-card`, `frosted-hand`
 - **Declarative API:** Attach 120Hz springs, pointer physics, and WebGL2 shaders in 1 HTML `data-fx` attribute (**0 lines of custom JS to write**), or use typed React components, `useFX`, Astro helpers, Web Components, and the dedicated WordPress plugin.
-- **New in `v0.5.0` — Math-First Zero-Copy Video Textures:** Run live `<video>` / `.mp4` / `.webm` layers inside `brush-reveal` and `fracture-surface-reveal` using immutable `texStorage2D` + `texSubImage2D`, `requestVideoFrameCallback` native frame pacing, $O(1)$ CPU mask-coverage decode gating, dual-video Proportional PLL sync, single-stream Split-Atlas (`side-by-side` / `top-bottom`), and Rec.709 monochrome-to-color `lumaReveal`.
+- **New in `v1.0.0` — Unified "Animate Anything" Engine:**
+  - **Two-Phase Read/Write Signal Runtime (`@votax572002/fluxfx/core`, `14.47 KB` gz, `0 KB` WebGL2):** Drive DOM transforms (`fx.dom`), custom/built-in shader uniforms (`fx.shader`), timelines (`fx.timeline`, `fx.to`), and springs (`fx.spring`) from shared passive scroll (`fx.scroll`) and pointer (`fx.pointer`) signals with zero forced reflows and `0%` idle CPU auto-sleep.
+  - **Mobile-First Video Scrub Engine (`@votax572002/fluxfx/video`, `6.78 KB` gz, `0 KB` WebGL2):** Single-flight seek gate, `500ms` watchdog, zero snap-back direction filter, GOP keyframe turbo, iOS-safe mirror `<canvas>`, zero-flash startup probes, and live EWMA seek-latency tiering (plus `scripts/encode-scrub-video.mjs` FFmpeg ladder CLI).
+  - **Single-Context `SharedWebGLStage` & Unified Budget (`fx.stage` / `sharedStage: true`):** Render 16+ simultaneous WebGL2 shader cards inside **1** WebGL2 context using `gl.SCISSOR_TEST`, viewport frustum culling, cached `uBorderRadius`, `webglcontextlost` recovery, automatic fallback routing near browser context caps, and unified context accounting across `WebGLQuad`, `SharedWebGLStage`, and `frosted-hand` (with live 2D Canvas fallback).
+- **Zero-Copy Video Textures:** Run live `<video>` / `.mp4` / `.webm` layers inside `brush-reveal` and `fracture-surface-reveal` using GPU-probed `texStorage2D` + `texSubImage2D`, `requestVideoFrameCallback` + `seeked` frame pacing, `1.2M` pixel video canvas capping, `32×18` CPU mask-coverage decode gating, dual-video Proportional PLL sync, Split-Atlas (`side-by-side` / `top-bottom` with optional `atlasGutter`), and Rec.709 monochrome-to-color `lumaReveal`.
 - **Production Safeguards:** Explicit cleanup helpers, `prefers-reduced-motion` static fallbacks, `IntersectionObserver` viewport pausing, `OffscreenCanvas` Web Workers (with Safari/iOS main-thread fallback), `PerformanceGuard`, and `0%` idle CPU when settled or off-viewport.
 
 ## Copy-Paste UI Blocks (Ready-Made Sections)
@@ -57,22 +61,60 @@ React is an optional peer dependency (`>=18`). Install it separately when using 
 npm install react
 ```
 
-## Exact Measured Bundle Sizes (`v0.5.0`)
+## Exact Measured Bundle Sizes (`v1.0.0`)
 
 Measured automatically during `npm run build` (`scripts/report-sizes.mjs`, `gzip -c` level 6). Zero external runtime dependencies.
 
 | Entry Point / Target | Output File(s) | Minified | Gzipped | Scope |
 | :--- | :--- | ---: | ---: | :--- |
 | **Smart Auto-Lazy Loader (`@votax572002/fluxfx/loader`)** | `dist/fluxfx-loader.min.js` | `5.88 KB` | **`2.38 KB`** | Scans `[data-fx]`, `300px` `IntersectionObserver`, throttled `MutationObserver` + HTMX/Livewire/Astro hooks |
-| **Tree-Shaken Core + 1–2 DOM Effects** *(esbuild verified)* | `@votax572002/fluxfx/core` + `/effects/magnetic` (+ `tilt-3d`) | `26.6–30.4 KB` | **`8.62–9.65 KB`** | Bundler-shaken app output (`0 KB` WebGL2; `/core` alone: `10.00 KB` gz, `magnetic`: `0.97 KB` gz, `tilt-3d`: `1.52 KB` gz) |
-| **Lazy DOM Physics Chunk** *(0 KB WebGL2)* | `dist/chunks/fluxfx-dom.js` (+ engine core) | `65.65 KB` | **`21.11 KB`** | DOM-only pages via Smart Loader (`23.49 KB` gz w/ loader) — **never downloads WebGL2** |
-| **Lazy WebGL2 Core Chunk** | `dist/chunks/fluxfx-webgl.js` (+ core & `WebGLQuad`) | `177.86 KB` | **`46.59 KB`** | Base shaders + `WebGLQuad` (incl. zero-copy video engine); heavy shaders lazy-fetch at `6.90–14.37 KB` gz |
-| **Tree-Shakeable Category Barrels** | `@votax572002/fluxfx/dom` / `@votax572002/fluxfx/webgl` | `155.6 / 254.7 KB` | **`49.96 / 69.05 KB`** | Un-shaken full DOM (11) / WebGL2 (10) barrels; named imports tree-shake unused effects (`sideEffects: false`) |
-| **Custom Element (`@votax572002/fluxfx/elements`)** | `dist/elements.js` | `54.54 KB` | **`17.48 KB`** | Standalone `<flux-pendulum>` DOM Web Component |
-| **Full Core / CDN / Astro** | `dist/index.js`, `dist/fluxfx.min.js`, `dist/astro.js` | `427.0–427.4 KB` | **`124.4–124.5 KB`** | All 21 effects (10 WebGL2 + 11 DOM) + zero-leak observer + zero-copy video textures |
-| **Full React Entry (`@votax572002/fluxfx/react`)** | `dist/react.js` | `445.98 KB` | **`129.57 KB`** | Typed components for all 21 effects + `useFX` (`'use client'`) |
+| **Core Engine + Unified Signals (`@votax572002/fluxfx/core`)** | `dist/core.js` (+ shared core) | `33.19 KB` | **`14.47 KB`** | `0 KB` WebGL2 — `FluxEngine`, two-phase `CentralizedTicker`, `fx.scroll`, `fx.pointer`, `fx.spring`, `fx.timeline`, `fx.dom`, `fx.shader`, `fx.bind` |
+| **Mobile Video Scrub Subpath (`@votax572002/fluxfx/video`)** | `dist/video.js` | `16.26 KB` | **`6.78 KB`** | `0 KB` WebGL2 — standalone mobile-first `fx.video()` target sharing `CentralizedTicker` |
+| **Individual DOM Effects (`@votax572002/fluxfx/effects/*`)** | `dist/effects/<slug>.js` | `0.14–59.64 KB` | **`0.11–19.39 KB`** | `0 KB` WebGLQuad/Worker (`magnetic`: `0.97 KB` gz, `tilt-3d`: `1.52 KB` gz, `card-reveal`: `1.63 KB` gz) |
+| **Lazy DOM Physics Chunk** *(0 KB WebGL2)* | `dist/chunks/fluxfx-dom.js` (+ engine core) | `54.74 KB` | **`19.26 KB`** | DOM-only pages via Smart Loader (`21.64 KB` gz w/ loader) — **never downloads WebGL2** |
+| **Lazy WebGL2 Core Chunk** | `dist/chunks/fluxfx-webgl.js` (+ core, `WebGLQuad` & `SharedWebGLStage`) | `199.31 KB` | **`53.18 KB`** | Base shaders + `WebGLQuad` + `SharedWebGLStage`; heavy shaders lazy-fetch at `8.09–14.38 KB` gz |
+| **Tree-Shakeable Category Barrels** | `@votax572002/fluxfx/dom` / `@votax572002/fluxfx/webgl` | `160.1 / 291.5 KB` | **`51.73 / 79.85 KB`** | Un-shaken full DOM (11) / WebGL2 (10 + `SharedWebGLStage`) barrels; unused effects tree-shake cleanly |
+| **Custom Element (`@votax572002/fluxfx/elements`)** | `dist/elements.js` | `45.49 KB` | **`16.32 KB`** | Standalone `<flux-pendulum>` DOM Web Component |
+| **Full Core / CDN / Astro** | `dist/index.js`, `dist/fluxfx.min.js`, `dist/astro.js` | `483.5–484.3 KB` | **`145.0–145.1 KB`** | All 21 effects + `fx.*` signals + `fx.video` + `SharedWebGLStage` + zero-copy video textures |
+| **Full React Entry (`@votax572002/fluxfx/react`)** | `dist/react.js` | `502.93 KB` | **`150.28 KB`** | Typed components for all 21 effects + `useFX` (`'use client'`) |
 
-## Zero-Copy Video Textures (`v0.5.0`)
+## Animate Anything (`v1.0.0` Unified Signals + Single-Context WebGL Stage)
+
+Drive DOM motion, scrubbed video, and custom or built-in WebGL2 shaders on a single shared scissor canvas from one passive scroll signal — with zero forced reflows and automatic `0%` idle CPU sleep once settled:
+
+```ts
+import { fx } from '@votax572002/fluxfx';
+
+// Mount custom or built-in shaders onto the single shared WebGL2 context
+const slot = fx.stage.mount('#shader-card', {
+  continuous: false,
+  fragmentShader: `#version 300 es
+    precision highp float;
+    in vec2 vUv;
+    out vec4 fragColor;
+    uniform float uProgress;
+    void main() { fragColor = vec4(vUv.x * uProgress, 0.35, 0.85, 1.0); }
+  `,
+});
+
+const scroll = fx.scroll('#hero', { smooth: true });
+const binding = fx.bind(scroll, [
+  fx.dom('#hero-title', { y: [0, -80], opacity: [1, 0.35] }),
+  fx.video('#hero-video', { fps: 30, renderMode: 'auto' }),
+  fx.shader('#shader-card', { uProgress: [0, 1] }),
+]);
+
+// Clean teardown returns activeLoops & activeContexts to 0
+// binding.destroy(); scroll.destroy(); slot.destroy();
+```
+
+Or enable the shared single-context scissor stage declaratively on any single-pass WebGL2 effect (`aurora`, `liquid-metal`, `prism-3d`, `starfield-warp`) with one attribute:
+
+```html
+<div data-fx="aurora" data-fx-shared-stage="true" style="height: 360px;"></div>
+```
+
+## Zero-Copy Video Textures (`v1.0.0`)
 
 Both `brush-reveal` and `fracture-surface-reveal` accept live `.mp4`/`.webm` URLs, child `<video>` elements, or `{ type: 'video', src, poster }` descriptors directly on `WebGLQuad`:
 
@@ -95,22 +137,23 @@ Both `brush-reveal` and `fracture-surface-reveal` accept live `.mp4`/`.webm` URL
      data-fx-luma-reveal="true"
      style="height: 440px;"></div>
 
-<script defer src="https://cdn.jsdelivr.net/npm/@votax572002/fluxfx@0.5.0/dist/fluxfx-loader.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/@votax572002/fluxfx@1.0.0/dist/fluxfx-loader.min.js"></script>
 ```
 
 Inspect live video telemetry at any time with `FluxFX.getVideoStats(el)` (`videoSlots`, `uploadCount`, `drawCount`, `pausedSlots`, `playingSlots`, `pllErrorMs`, `pllRate`).
 
-## Tree-Shaking / Minimal Bundle Import (~8.6–9.6 KB gzip)
+## Tree-Shaking / Minimal Bundle Import (`0 KB` WebGL2)
 
-For Vite, Next.js, and Astro apps that only need 1–2 effects, import the empty core engine (`@votax572002/fluxfx/core`) plus individual effect subpaths (`@votax572002/fluxfx/effects/*`) instead of the full barrel. Your bundler ships **0 KB of WebGL2** for DOM-only effects:
+For Vite, Next.js, and Astro apps that only need signals, scrubbed video, or 1–2 effects, import modular subpaths (`@votax572002/fluxfx/core`, `@votax572002/fluxfx/video`, and `@votax572002/fluxfx/effects/*`) instead of the full barrel. Your bundler ships **0 KB of WebGL2** for DOM and video-only routes:
 
 ```ts
-import { FluxFX } from '@votax572002/fluxfx/core';
+import { FluxFX, fx } from '@votax572002/fluxfx/core';
+import { createVideoTarget } from '@votax572002/fluxfx/video';
 import { magneticEffect } from '@votax572002/fluxfx/effects/magnetic';
 import { tilt3dEffect } from '@votax572002/fluxfx/effects/tilt-3d';
 
 FluxFX.register(magneticEffect).register(tilt3dEffect);
-FluxFX.init(); // ~9.65 KB gzipped total (0 KB WebGL2)
+FluxFX.init(); // 0 KB WebGL2 (/core: 14.47 KB gz, /video: 6.78 KB gz, magnetic: 0.97 KB gz)
 ```
 
 You can also import named plugins directly from `@votax572002/fluxfx/dom` or `@votax572002/fluxfx/webgl` — unused effects tree-shake out automatically.
@@ -127,7 +170,7 @@ Drop `fluxfx-loader.min.js` once and mark elements with `data-fx`. DOM-only page
 <button hx-get="/card" hx-target="#slot" data-fx="magnetic">Load Card</button>
 <div id="slot"></div>
 
-<script defer src="https://cdn.jsdelivr.net/npm/@votax572002/fluxfx@0.5.0/dist/fluxfx-loader.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/@votax572002/fluxfx@1.0.0/dist/fluxfx-loader.min.js"></script>
 ```
 
 Prefer a single file with all 21 effects pre-bundled? Load `dist/fluxfx.min.js` instead. See the [HTMX, Alpine.js & Smart Loader guide](https://fluxfx.js.org/docs/guides/htmx-alpine/).
