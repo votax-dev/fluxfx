@@ -2,7 +2,12 @@ import { BufferPool } from './BufferPool';
 import { performanceGuard, type ProtectionTier } from './PerformanceGuard';
 import { DynamicResolution } from './DynamicResolution';
 import { isVideoUrl, scheduleIdleTask } from './lcp';
-import { registerWebGLBridge } from './webglRegistry';
+import {
+    getMaxWebGLContexts,
+    getTotalActiveWebGLContexts,
+    registerQuadBudgetProvider,
+    setMaxWebGLContexts,
+} from './webglBudget';
 import { adaptPaletteForSurface, adaptPaletteForTheme, detectElementIsDark, getElementSurfaceRgba, toHexColor, type RgbTuple } from './color';
 import {
     createWebGLWorker,
@@ -140,7 +145,6 @@ function damp(lambda: number, dt: number): number {
 
 export class WebGLQuad {
     private static _activeContexts = 0;
-    private static _maxContexts = resolveDefaultMaxContexts();
     private static probedVideoUploadPath: 'subimage' | 'teximage' | null = null;
     private static instances = new Set<WebGLQuad>();
     private static recycledMainContexts: Array<{
@@ -165,7 +169,7 @@ export class WebGLQuad {
         canvas: HTMLCanvasElement,
         gl: WebGL2RenderingContext
     ): boolean {
-        const poolCap = Math.max(this._maxContexts, resolveDefaultMaxContexts());
+        const poolCap = Math.max(getMaxWebGLContexts(), resolveDefaultMaxContexts());
         if (this.recycledMainContexts.length >= poolCap) return false;
         this.recycledMainContexts.push({ canvas, gl });
         return true;
@@ -189,7 +193,7 @@ export class WebGLQuad {
     }
 
     public static get maxActiveContexts(): number {
-        return this._maxContexts;
+        return getMaxWebGLContexts();
     }
 
     public static get suspendedContexts(): number {
@@ -201,11 +205,7 @@ export class WebGLQuad {
     }
 
     public static setMaxActiveContexts(limit: number): void {
-        const next = Math.max(1, Math.floor(limit));
-        if (next === this._maxContexts) return;
-        this._maxContexts = next;
-        this.enforceContextBudget();
-        this.reclaimBudgetForWaiting();
+        setMaxWebGLContexts(limit);
     }
 
     private static pickEvictionVictim(
@@ -238,20 +238,29 @@ export class WebGLQuad {
         return hiddenVictim ?? visibleVictim;
     }
 
+    private static evictOneForBudget(allowVisible: boolean): boolean {
+        const victim = this.pickEvictionVictim(null, allowVisible);
+        if (!victim) return false;
+        victim.suspendContextForBudget();
+        return true;
+    }
+
     private static ensureContextBudget(
         requester: WebGLQuad,
         requesterOffscreen: boolean
     ): boolean {
-        if (this._activeContexts < this._maxContexts) return true;
+        const limit = getMaxWebGLContexts();
+        if (getTotalActiveWebGLContexts() < limit) return true;
         if (requesterOffscreen) return false;
         const victim = this.pickEvictionVictim(requester, true);
         if (!victim) return false;
         victim.suspendContextForBudget();
-        return this._activeContexts < this._maxContexts;
+        return getTotalActiveWebGLContexts() < limit;
     }
 
     private static enforceContextBudget(): void {
-        while (this._activeContexts > this._maxContexts) {
+        const limit = getMaxWebGLContexts();
+        while (getTotalActiveWebGLContexts() > limit) {
             const victim = this.pickEvictionVictim(null, true);
             if (!victim) break;
             victim.suspendContextForBudget();
@@ -259,7 +268,8 @@ export class WebGLQuad {
     }
 
     private static reclaimBudgetForWaiting(): void {
-        while (this._activeContexts < this._maxContexts) {
+        const limit = getMaxWebGLContexts();
+        while (getTotalActiveWebGLContexts() < limit) {
             let candidate: WebGLQuad | null = null;
             this.instances.forEach((quad) => {
                 if (
@@ -4074,12 +4084,18 @@ export class WebGLQuad {
     }
 }
 
-registerWebGLBridge({
+registerQuadBudgetProvider({
     getActiveContexts: () => WebGLQuad.activeContexts,
-    getMaxActiveContexts: () => WebGLQuad.maxActiveContexts,
     getSuspendedContexts: () => WebGLQuad.suspendedContexts,
-    setMaxActiveContexts: (limit: number) => WebGLQuad.setMaxActiveContexts(limit),
     getRenderStats: () => WebGLQuad.getRenderStats(),
+    evictOne: (allowVisible: boolean) =>
+        (WebGLQuad as unknown as { evictOneForBudget(a: boolean): boolean }).evictOneForBudget(
+            allowVisible
+        ),
+    enforceBudget: () =>
+        (WebGLQuad as unknown as { enforceContextBudget(): void }).enforceContextBudget(),
+    reclaimWaiting: () =>
+        (WebGLQuad as unknown as { reclaimBudgetForWaiting(): void }).reclaimBudgetForWaiting(),
     purgeRecycledContexts: () => WebGLQuad.purgeRecycledContexts(),
     setUniformForElement: (el, name, value) => WebGLQuad.setUniformForElement(el, name, value),
 });

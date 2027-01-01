@@ -204,6 +204,8 @@ export interface PerformanceOptions {
     maxDpr?: number;
     /** Run WebGL2 on a background thread via OffscreenCanvas (default: true) */
     offscreen?: boolean;
+    /** Route eligible single-pass WebGL2 effects onto the shared single-context scissor stage (auto-falls back near context cap when omitted) */
+    sharedStage?: boolean;
     /** Automatically pause rendering when scrolled out of view (default: true) */
     pauseWhenHidden?: boolean;
     /** Render a static frame & stop loop when OS Reduce Motion is enabled (default: true) */

@@ -1,6 +1,8 @@
 import { BufferPool } from '../../core/BufferPool';
 import { toHexColor } from '../../core/color';
+import { sharedWebGLStage } from '../../core/SharedWebGLStage';
 import { discoverElementTextureHints } from '../../core/textureHints';
+import { shouldUseSharedStageFallback } from '../../core/webglBudget';
 import { WebGLQuad } from '../../core/webGLQuad';
 import type { FXOptions, FXPlugin, QualityLevel, UniformValue } from '../../core/types';
 
@@ -141,10 +143,83 @@ function resolveFeedbackScale(quality?: QualityLevel): number {
 }
 
 export function createWebGLEffect(config: WebGLEffectConfig): FXPlugin {
+    const isSinglePass = !config.feedbackShader && !config.resolveTextures;
+
     return {
         name: config.name,
         mount(el, options) {
             const quality = (options.quality as QualityLevel) ?? 'medium';
+            const useSharedStage =
+                isSinglePass &&
+                (options.sharedStage === true ||
+                    (options.sharedStage !== false && shouldUseSharedStageFallback()));
+
+            if (useSharedStage) {
+                const slot = sharedWebGLStage.mountSlot(el, {
+                    fragmentShader: config.fragmentShader,
+                    vertexShader: config.vertexShader,
+                    speed:
+                        typeof options.speed === 'number' && Number.isFinite(options.speed)
+                            ? options.speed
+                            : 1.0,
+                    quality,
+                    colors: resolveEffectColors(options, config.defaultColors),
+                    uniforms: config.resolveUniforms ? config.resolveUniforms(options) : undefined,
+                    theme: options.theme,
+                    lightColors: options.lightColors,
+                    darkColors: options.darkColors,
+                    trackScroll: options.trackScroll ?? config.trackScrollByDefault,
+                    layer: options.layer,
+                    preserveBg: options.preserveBg,
+                    interactive: options.interactive !== false,
+                    respectReducedMotion: options.respectReducedMotion,
+                    continuous:
+                        typeof options.continuous === 'boolean' ? options.continuous : undefined,
+                });
+
+                return {
+                    isWebGL: true,
+                    setUniform(name, value) {
+                        slot.setUniform(name, value);
+                    },
+                    setOptions(next) {
+                        slot.updateOptions({
+                            speed:
+                                typeof next.speed === 'number' && Number.isFinite(next.speed)
+                                    ? next.speed
+                                    : 1.0,
+                            quality: next.quality as QualityLevel | undefined,
+                            colors: resolveEffectColors(next, config.defaultColors),
+                            uniforms: config.resolveUniforms
+                                ? config.resolveUniforms(next)
+                                : undefined,
+                            theme: next.theme,
+                            lightColors: next.lightColors,
+                            darkColors: next.darkColors,
+                            trackScroll: next.trackScroll ?? config.trackScrollByDefault,
+                            layer: next.layer,
+                            preserveBg: next.preserveBg,
+                            interactive: next.interactive !== false,
+                            respectReducedMotion: next.respectReducedMotion,
+                            continuous:
+                                typeof next.continuous === 'boolean' ? next.continuous : undefined,
+                        });
+                    },
+                    isIdle() {
+                        return slot.isIdle();
+                    },
+                    pause() {
+                        slot.pause();
+                    },
+                    resume() {
+                        slot.resume();
+                    },
+                    destroy() {
+                        slot.destroy();
+                    },
+                };
+            }
+
             const hints = config.resolveTextures ? discoverElementTextureHints(el) : null;
             const resolvedTextures = config.resolveTextures
                 ? config.resolveTextures(options, el)
